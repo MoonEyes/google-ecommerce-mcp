@@ -319,3 +319,15 @@ def test_legacy_install_without_client_is_unchanged(env, monkeypatch, capsys):
     assert code == 0
     assert entry(cfg)["env"] == {"GA4_PROPERTY_ID": "123456789"}
     assert not path.exists() and calls == [] and len(seen) == 1
+
+
+def test_first_client_is_prefilled_from_the_single_shop_entry(env, monkeypatch, capsys):
+    fake, path, secret, calls, cfg = env
+    old = {"GA4_PROPERTY_ID": "123456789", "GSC_SITE_URL": "sc-domain:shop.example"}
+    cfg.write_text(json.dumps({"mcpServers": {"google-ecommerce": {"command": "uvx", "args": ["google-ecommerce-mcp"],
+                                                                   "env": old}}}), encoding="utf-8")
+    assert main(["install", "--client", "acme", "--yes", "--config", str(cfg)]) == 0
+    capsys.readouterr()
+    accounts = json.loads(path.read_text(encoding="utf-8"))["clients"]["acme"]["accounts"]
+    assert accounts == {"ga4": {"property_id": "123456789"}, "gsc": {"site_url": "sc-domain:shop.example"}}
+    assert "GA4_PROPERTY_ID" not in __import__("os").environ  # borrowed for this step only

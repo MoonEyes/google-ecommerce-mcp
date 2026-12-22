@@ -35,6 +35,7 @@ import shutil
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
+from unittest import mock
 
 PACKAGE = "google-ecommerce-mcp"  # published on PyPI
 MAX_CONFIG_BYTES = 5 * 1024 * 1024  # a Claude Desktop config is a few KB; anything bigger is not one
@@ -868,7 +869,11 @@ def _run_client(args, effects: list[str]) -> int:
         if any(getattr(args, attr, None) for attr in INSTALL_FLAGS.values()):
             print(_ct("flags_ignored", command=guide.client_add_command(cid, replace=True)))
     else:
-        code = _add_client_minimal(args, cid, interactive)
+        # A first registry overrides the entry's ids: offer them to `client add` as it does the shell's variables.
+        entry_ids = {var: str(current_env[var]) for keys in clients.LEGACY_ENV.values() for var in keys.values()
+                     if current_env.get(var)}
+        with mock.patch.dict(os.environ, entry_ids):
+            code = _add_client_minimal(args, cid, interactive)
         if code != 0:
             return code
         effects.append(f"client {cid} saved in the registry")
