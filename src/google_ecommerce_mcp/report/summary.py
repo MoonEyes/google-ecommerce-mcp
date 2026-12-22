@@ -265,13 +265,17 @@ def build_decisions(data: dict, lang: str) -> list[str]:
     cur_q = c.view(data, "search_console", "queries")
     prev_q = c.view(data, "search_console", "queries", "previous")
     if c.state(cur_q) == "ok" and c.state(prev_q) == "ok":
-        comparison = compare_periods(agg_from_gsc_rows(c.rows(cur_q)), agg_from_gsc_rows(c.rows(prev_q)))
-        if comparison.losers:
-            lo = comparison.losers[0]
+        cur, prev = agg_from_gsc_rows(c.rows(cur_q)), agg_from_gsc_rows(c.rows(prev_q))
+        comparison = compare_periods(cur, prev)
+        # A query absent from a truncated list is unknown, not zero (same rule as the SEO section).
+        losers = [m for m in comparison.losers if m.label in cur or cur_q.get("truncated") is not True]
+        winners = [m for m in comparison.winners if m.label in prev or prev_q.get("truncated") is not True]
+        if losers:
+            lo = losers[0]
             steps.append(tr(lang, "dec.gsc_loser", label=lo.label[:80], current=fmt_int(lo.current, lang),
                             previous=fmt_int(lo.previous, lang)))
-        if comparison.winners:
-            wi = comparison.winners[0]
+        if winners:
+            wi = winners[0]
             steps.append(tr(lang, "dec.gsc_winner", label=wi.label[:80], delta=fmt_int(wi.delta, lang)))
 
     overview = c.view(data, "ads_overview")
