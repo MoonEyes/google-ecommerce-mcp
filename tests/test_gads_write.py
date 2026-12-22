@@ -479,6 +479,17 @@ def test_rollback_round_trip_budget(env):
     assert apply(back)["status"] == "applied" and env.entities[name]["amountMicros"] == 10_000_000
 
 
+def test_rollback_does_not_re_enable_what_was_already_paused_at_apply(env):
+    env.configure(acme=policy(ACME_CID, allow_activate=True))
+    env.campaign(ACME_CID, "101")
+    name = f"customers/{ACME_CID}/campaigns/101"
+    plan = ok(gads_write.gads_plan_pause_entities(level="campaign", ids=["101"], client_id="acme"))
+    env.entities[name]["status"] = "PAUSED"  # paused by someone else between the plan and the apply
+    assert apply(plan)["status"] == "applied"
+    out = write_core.rollback_plan(ctx(), "google_ads", plan["plan_id"])
+    assert out["error"] == "no_inverse" and out["not_reversible"] == ["op1"], out
+
+
 # ------------------------------------------------------------------ negatives and campaign creation (P1)
 def test_negatives_body_shape(env):
     op = gads_write.negatives_op(ACME_CID, ["free", "cheap shoes"], "PHRASE", op_id="op1", campaign_id="101")
