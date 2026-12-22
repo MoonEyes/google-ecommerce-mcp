@@ -215,3 +215,29 @@ def test_legacy_mode_without_registry_is_unchanged(monkeypatch, tmp_path, capsys
     assert "services" in json.loads(out)
     code, out = run(capsys, tmp_path / "none.json", "--client", "acme")
     assert code == 2 and "client add acme" in out
+
+
+def test_live_flags_accounts_the_token_cannot_see(monkeypatch, tmp_path, capsys):
+    fake, path = setup_env(monkeypatch, tmp_path)
+    write_registry(path, {"solo": {"accounts": {"ga4": {"property_id": "123456789"},
+                                                "google_ads": {"customer_id": "1111111111"},
+                                                "meta": {"ad_account_id": "act_1111"}}}})
+    fake.store[(SERVICE, "solo/google")] = token(READ, "s")
+    fake.store[(SERVICE, "solo/gads")] = token([ADS_SCOPE], "a")
+    fake.store[(SERVICE, "solo/meta")] = META_SECRET
+    from google_ecommerce_mcp import google_ads, meta_ads, server
+
+    answers = {
+        (server, "ga4_properties"): {"properties": [{"property_id": "999", "configured": False}], "truncated": False},
+        (google_ads, "gads_accounts"): {"customers": [], "hidden_customers": 1,
+                                        "configured_customer_id": "1111111111", "login_customer_id": None},
+        (meta_ads, "meta_ad_accounts"): {"accounts": [], "complete": True, "configured_account_id": "act_1111"},
+    }
+    for (module, name), answer in answers.items():
+        monkeypatch.setattr(module, name, lambda *_a, _answer=answer, **_k: _answer)
+    code, out = run(capsys, tmp_path / "none.json", "--json", "--live")
+    found = rows(json.loads(out), "solo")
+    assert code == 1
+    for platform in ("ga4", "google_ads", "meta"):
+        assert (found[platform]["status"], found[platform]["live"]) == ("fix", "not_visible"), platform
+        assert found[platform]["next_step"] == "google-ecommerce-mcp client add solo --replace"
