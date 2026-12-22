@@ -3,6 +3,7 @@ from actions/action_values, ratios, pooled ROAS and every error code. Nothing le
 
 import ast
 import asyncio
+import datetime
 import inspect
 import json
 import logging
@@ -11,7 +12,7 @@ from pathlib import Path
 import pytest
 
 from ads_fakes import FakeResponse, FakeSession, no_keyring, no_network  # noqa: F401  (fixtures)
-from google_ecommerce_mcp import meta_ads
+from google_ecommerce_mcp import meta_ads, metrics
 from google_ecommerce_mcp.ads_config import AdsSettings
 
 # Fake token built at run time (no realistic secret literal in the source for scanners).
@@ -699,3 +700,21 @@ def test_invalid_api_version_is_contained_and_matches_google_code(monkeypatch):
 def test_contained_tools_keep_their_signature():
     params = inspect.signature(meta_ads.meta_insights).parameters
     assert list(params)[:3] == ["level", "start_date", "end_date"] and "account_id" in params
+
+
+@pytest.mark.parametrize("preset, start, end", [
+    ("today", "2026-12-22", "2026-12-22"), ("yesterday", "2026-12-21", "2026-12-21"),
+    ("last_7d", "2026-12-15", "2026-12-21"), ("last_28d", "2026-11-24", "2026-12-21"),
+    ("this_month", "2026-12-01", "2026-12-22"), ("last_month", "2026-11-01", "2026-11-30"),
+    ("this_quarter", "2026-10-01", "2026-12-22"), ("last_quarter", "2026-07-01", "2026-09-30"),
+    ("this_year", "2026-01-01", "2026-12-22"), ("last_year", "2025-01-01", "2025-12-31"),
+])
+def test_preset_period_does_not_shrink_to_the_days_that_have_rows(monkeypatch, preset, start, end):
+    monkeypatch.setattr(metrics, "today_in", lambda timezone: (datetime.date(2026, 12, 22), timezone))
+    one_day = insight("1", 10, 100, 5, date_start="2026-12-16", date_stop="2026-12-16")
+    for data in ([one_day], []):
+        meta_ads.CLIENT.cache.clear()
+        fake(("/insights", FakeResponse(200, {"data": data})))
+        period = meta_ads.meta_insights(date_preset=preset, time_increment="1")["date_range"]
+        assert (period["start"], period["end"]) == (start, end)
+        assert period["date_preset"] == preset

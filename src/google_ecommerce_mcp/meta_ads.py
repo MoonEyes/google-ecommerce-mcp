@@ -13,6 +13,7 @@ another client refused (id_not_owned), results stamped with client_id."""
 
 from __future__ import annotations
 
+import datetime
 import functools
 import json
 import re
@@ -22,7 +23,7 @@ from typing import Annotated, Any, Callable, Literal, Optional
 
 from pydantic import Field
 
-from . import clients
+from . import clients, metrics
 from .ads_common import (AdsClient, AllowList, cap, date_range, guard, redact, register_tools, roas,
                          safe_ratio, total_roas, validate_dates)
 from .ads_config import AdsSettings
@@ -591,6 +592,30 @@ def meta_insights(
                                   attribution_windows, time_increment, limit, account_id))
 
 
+def _preset_bounds(preset: str, today: datetime.date) -> tuple[str, str]:
+    """First and last day of a Meta date_preset, seen from `today` in the ad account's timezone: last_Nd ends
+    yesterday, this_* includes today."""
+    day = datetime.timedelta(days=1)
+    quarter = today.replace(month=(today.month - 1) // 3 * 3 + 1, day=1)
+    if preset.startswith("last_") and preset.endswith("d"):
+        start, end = today - int(preset[5:-1]) * day, today - day
+    elif preset in ("today", "yesterday"):
+        start = end = today if preset == "today" else today - day
+    elif preset in ("this_month", "this_quarter", "this_year"):
+        firsts = {"this_month": today.replace(day=1), "this_quarter": quarter,
+                  "this_year": today.replace(month=1, day=1)}
+        start, end = firsts[preset], today
+    elif preset == "last_month":
+        end = today.replace(day=1) - day
+        start = end.replace(day=1)
+    elif preset == "last_quarter":
+        end = quarter - day
+        start = end.replace(month=end.month - 2, day=1)
+    else:  # last_year
+        start, end = datetime.date(today.year - 1, 1, 1), datetime.date(today.year - 1, 12, 31)
+    return start.isoformat(), end.isoformat()
+
+
 def _insights(access: Access, level: str, start_date: str, end_date: str, date_preset: str, breakdowns: Any,
               attribution_windows: Any, time_increment: str, limit: int, account_id: str) -> dict:
     settings, token = access.settings, access.token
@@ -656,8 +681,12 @@ def _insights(access: Access, level: str, start_date: str, end_date: str, date_p
     else:
         starts = sorted(r["date_start"] for r in all_rows if r.get("date_start"))
         stops = sorted(r["date_stop"] for r in all_rows if r.get("date_stop"))
-        period = (date_range(starts[0], stops[-1], timezone, settle_days=SETTLE_DAYS, note=SETTLE_NOTE)
-                  if starts and stops else {"timezone": timezone or "unknown"})
+        # One row covers the whole preset; daily rows exist only for days with delivery, so they cannot give it.
+        if time_increment == "1" or not (starts and stops):
+            bounds = _preset_bounds(preset, metrics.today_in(timezone)[0])
+        else:
+            bounds = (starts[0], stops[-1])
+        period = date_range(*bounds, timezone, settle_days=SETTLE_DAYS, note=SETTLE_NOTE)
         period["date_preset"] = preset
         if preset_defaulted:
             period["date_preset_defaulted"] = True
