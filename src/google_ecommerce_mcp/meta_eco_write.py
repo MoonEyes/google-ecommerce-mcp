@@ -273,7 +273,7 @@ def execute(ctx: Any, op: WriteOp, grant: Any) -> dict:
 
 
 HANDLER = PlatformHandler(dry_run=dry_run, snapshot=snapshot, execute=execute, invert=invert,
-                          entity_key=entity_key)
+                          entity_key=entity_key, check_drift=True)
 
 
 # ------------------------------------------------------------------ plan builder
