@@ -549,7 +549,7 @@ def test_budget_rollback_leaves_a_budget_edited_after_the_apply(graph):
     assert apply(plan)["status"] == "applied"
     graph.entities["201"]["daily_budget"] = "4000"  # edited in Ads Manager
     out = write_core.rollback_plan(clients.resolve("acme"), "meta", plan["plan_id"])
-    assert out["error"] == "no_inverse" and out["changed_since"] == ["op1"], out
+    assert out["error"] == "no_inverse" and out["changed_since"] == [plan["ops"][0]["op_id"]], out
 
 
 def test_pause_rollback_is_an_activation_refused_unless_allowed(graph):
