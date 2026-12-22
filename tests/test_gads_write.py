@@ -300,6 +300,17 @@ def test_budget_change_needs_human_approval_then_applies(env):
                                                     "updateMask": "amount_micros"}]}
 
 
+def test_approval_screen_says_a_budget_is_shared(env):
+    env.budget(ACME_CID, "77", 10_000_000, shared=True, refs=12)
+    plan = ok(gads_write.gads_plan_budget_change(daily_budget_micros=11_000_000, budget_id="77", client_id="acme"))
+    shared = "SHARED budget: 12 campaigns change"
+    assert shared in write_core.approval_preview("acme", plan["plan_id"])["text"]
+    write_core._write_approval("acme", plan["plan_id"])
+    assert apply(plan)["status"] == "applied"
+    back = ok(write_core.rollback_plan(ctx(), "google_ads", plan["plan_id"]))
+    assert shared in write_core.approval_preview("acme", back["plan_id"])["text"]
+
+
 def test_budget_change_by_campaign_reads_its_budget(env):
     env.campaign(ACME_CID, "101", budget="77")
     plan = ok(gads_write.gads_plan_budget_change(daily_budget_micros=9_000_000, campaign_id="101",
