@@ -420,6 +420,9 @@ def gtm_get_variable(variable_id: Annotated[str, Field(description="Numeric vari
     return _get_entity("variable", variable_id, workspace_id, client_id)
 
 
+VERSION_PAGES = 20
+
+
 @gw.tool_guard("current state of the published versions")
 def gtm_versions(limit: Annotated[int, Field(description="Maximum number of versions to return")] = 20,
                  client_id: CLIENT_ID = None) -> dict:
@@ -431,10 +434,17 @@ def gtm_versions(limit: Annotated[int, Field(description="Maximum number of vers
         return {**error, "client_id": ctx.client_id}
     assert ids is not None
     base = _base(*ids)
-    headers = gw.read_call(READ, ctx, "GET", f"{base}/version_headers")
-    if "error" in headers:
-        return {**headers, "client_id": ctx.client_id}
-    items = [h for h in headers.get("containerVersionHeader", []) if isinstance(h, dict)]
+    items: list = []
+    token = None
+    for _ in range(VERSION_PAGES):
+        headers = gw.read_call(READ, ctx, "GET", f"{base}/version_headers",
+                               params={"pageToken": token} if token else None)
+        if "error" in headers:
+            return {**headers, "client_id": ctx.client_id}
+        items += [h for h in headers.get("containerVersionHeader", []) if isinstance(h, dict)]
+        token = headers.get("nextPageToken")
+        if not token:
+            break
     items.sort(key=lambda h: int(h["containerVersionId"]) if str(h.get("containerVersionId", "")).isdigit() else -1,
                reverse=True)
     versions = [{"version_id": h.get("containerVersionId"), "name": h.get("name"), "deleted": bool(h.get("deleted")),
@@ -443,6 +453,8 @@ def gtm_versions(limit: Annotated[int, Field(description="Maximum number of vers
     result = {"client_id": ctx.client_id, "container": {"account_id": ids[0], "container_id": ids[1]},
               "versions": versions, "count": len(items),
               "untrusted_text": gw.untrusted("versions[].name", "live_version.name")}
+    if token:
+        result["truncated"] = True  # more pages than read: count and order cover the versions read only
     live = gw.read_call(READ, ctx, "GET", f"{base}/versions:live")
     if "error" in live:
         result.update(partial=True, partial_errors=[{"step": "live version", **live}])

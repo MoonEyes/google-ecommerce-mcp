@@ -998,6 +998,7 @@ def merchant_report_query(
 
 # ------------------------------------------------------------------ Tag Manager (read only)
 GTM_API = "https://tagmanager.googleapis.com/tagmanager/v2"
+GTM_MAX_PAGES = 20
 BUILT_IN_TRIGGERS = {"2147479553": "All Pages (built-in)", "2147479573": "Initialization - All Pages (built-in)",
                      "2147479572": "Consent Initialization - All Pages (built-in)"}
 
@@ -1039,12 +1040,22 @@ def gtm_inventory(client_id: CLIENT_ID = None) -> dict:
 
     def fetch(step: str, url: str, key: str) -> list:
         """One sub-request; on failure record which part is missing instead of returning an empty list silently."""
-        resp = _call("GET", url, scope=scope)
-        if "error" in resp:
-            errors.append({"step": step, **resp})
-            return []
-        return resp.get(key, [])
+        items: list = []
+        token = None
+        for _ in range(GTM_MAX_PAGES):
+            resp = _call("GET", url, scope=scope, params={"pageToken": token} if token else {})
+            if "error" in resp:
+                errors.append({"step": step, **resp})
+                return items
+            items += resp.get(key, [])
+            token = resp.get("nextPageToken")
+            if not token:
+                return items
+        errors.append({"step": step, "error": "truncated", "detail": f"more than {GTM_MAX_PAGES} pages"})
+        return items
 
+    if accounts.get("nextPageToken"):
+        accounts = {"account": fetch("accounts", f"{GTM_API}/accounts", "account")}
     for account in accounts.get("account", []):
         if account_id and account.get("accountId", account.get("path", "").removeprefix("accounts/")) != account_id:
             continue  # registry mode: never even list the containers of another GTM account

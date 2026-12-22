@@ -699,3 +699,28 @@ def test_client_tools_in_legacy_mode(server):
     profile = registry.client_profile()
     assert profile["client_id"] == "default" and profile["legacy"] is True
     assert profile["accounts"]["ga4"]["property_id"] == "123"
+
+
+def _two_pages(key, first, second):
+    def answer(kwargs):
+        if (kwargs.get("params") or {}).get("pageToken") == "p2":
+            return FakeResponse(200, {key: second})
+        return FakeResponse(200, {key: first, "nextPageToken": "p2"})
+    return answer
+
+
+def test_gtm_inventory_reads_every_page(server, monkeypatch):
+    def tag(name):
+        return {"name": name, "type": "googtag"}
+
+    use(server, monkeypatch, [("/tags", _two_pages("tag", [tag("GA4")], [tag("GA4 again")]))] + GTM_RULES[1:])
+    result = server.gtm_inventory()
+    assert [t["name"] for t in result["tags"]] == ["GA4", "GA4 again"] and "partial" not in result
+
+
+def test_gtm_inventory_says_when_a_list_is_cut(server, monkeypatch):
+    endless = FakeResponse(200, {"tag": [{"name": "GA4", "type": "googtag"}], "nextPageToken": "again"})
+    use(server, monkeypatch, [("/tags", endless)] + GTM_RULES[1:])
+    result = server.gtm_inventory()
+    assert result["partial"] is True and result["partial_errors"][0]["step"] == "tags"
+    assert result["partial_errors"][0]["error"] == "truncated"
