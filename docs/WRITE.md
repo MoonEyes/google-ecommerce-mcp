@@ -144,6 +144,8 @@ You say: *"Prepare a GA4 event tag for the 'add_to_cart' event on acme, in a new
 
 To undo before publishing, use `rollback_plan`, or delete the workspace in the interface.
 
+**Rollback and later changes.** `rollback_plan` reads each entity first. An op whose values are no longer the ones the plan wrote (edited since in the platform, stock sold), or that cannot be read, is left out and listed in `changed_since`: undo it in the platform's interface if you still want to.
+
 ## What gets written down
 
 - **Plans** are stored in the state folder (`plans/<client>/`, private files). `plan_list` and `plan_get` show them.

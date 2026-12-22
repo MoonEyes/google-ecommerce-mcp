@@ -563,7 +563,8 @@ def entity_key(ctx: Any, op: WriteOp) -> str | None:
     return name if isinstance(name, str) and name else None
 
 
-HANDLER = PlatformHandler(dry_run=dry_run, snapshot=snapshot, execute=execute, invert=invert, entity_key=entity_key)
+HANDLER = PlatformHandler(dry_run=dry_run, snapshot=snapshot, execute=execute, invert=invert, entity_key=entity_key,
+                          check_drift=True)
 
 
 # ------------------------------------------------------------------ plan tools

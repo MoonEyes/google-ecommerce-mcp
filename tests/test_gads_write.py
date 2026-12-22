@@ -479,6 +479,18 @@ def test_rollback_round_trip_budget(env):
     assert apply(back)["status"] == "applied" and env.entities[name]["amountMicros"] == 10_000_000
 
 
+@pytest.mark.parametrize("edited", [9_000_000, 30_000_000])
+def test_rollback_does_not_overwrite_a_budget_edited_after_the_apply(env, edited):
+    env.budget(ACME_CID, "55", 10_000_000)
+    name = f"customers/{ACME_CID}/campaignBudgets/55"
+    plan = ok(gads_write.gads_plan_budget_change(daily_budget_micros=11_000_000, budget_id="55", client_id="acme"))
+    write_core._write_approval("acme", plan["plan_id"])
+    assert apply(plan)["status"] == "applied"
+    env.entities[name]["amountMicros"] = edited  # edited in the Google Ads interface
+    out = write_core.rollback_plan(ctx(), "google_ads", plan["plan_id"])
+    assert out["error"] == "no_inverse" and out["changed_since"] == ["op1"], out
+
+
 # ------------------------------------------------------------------ negatives and campaign creation (P1)
 def test_negatives_body_shape(env):
     op = gads_write.negatives_op(ACME_CID, ["free", "cheap shoes"], "PHRASE", op_id="op1", campaign_id="101")
