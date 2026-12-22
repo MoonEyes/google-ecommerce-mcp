@@ -108,6 +108,8 @@ You say: *"Pause the campaign 'Brand - old' for acme."* The assistant:
 
 **Undo.** `rollback_plan(client_id="acme", plan_id="pl_0123456789abcdef")` returns a new plan that restores the previous status. Re-enabling is an activation: the plan is refused unless `allow_activate` is true. Otherwise re-enable the campaign in the Google Ads interface.
 
+**Rollback and later changes.** For Google Ads, Meta, ChatGPT Ads and the Meta catalog, `rollback_plan` reads each entity first. An op whose values are no longer the ones the plan wrote (edited since in the platform, stock sold), or that cannot be read, is left out and listed in `changed_since`: undo it in the platform's interface if you still want to. Merchant Center has its own check and refuses the restore; Tag Manager and Search Console have no `changed_since`.
+
 ## Full example 2: change a Meta daily budget (money, needs your approval)
 
 You say: *"Set the daily budget of Meta campaign 6012345 to 40 euros for acme."* Meta budgets are in minor units (cents), so 40.00 EUR is `4000`.
@@ -143,8 +145,6 @@ You say: *"Prepare a GA4 event tag for the 'add_to_cart' event on acme, in a new
 5. **You** create the version and publish in the Tag Manager interface after testing in Preview mode. There is no tool for that in this version, on purpose: a publish reaches every visitor.
 
 To undo before publishing, use `rollback_plan`, or delete the workspace in the interface.
-
-**Rollback and later changes.** `rollback_plan` reads each entity first. An op whose values are no longer the ones the plan wrote (edited since in the platform, stock sold), or that cannot be read, is left out and listed in `changed_since`: undo it in the platform's interface if you still want to.
 
 ## What gets written down
 

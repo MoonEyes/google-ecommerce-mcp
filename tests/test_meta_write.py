@@ -543,6 +543,15 @@ def test_budget_rollback_restores_the_previous_value(graph):
     assert graph.entities["201"]["daily_budget"] == "5000"
 
 
+def test_budget_rollback_leaves_a_budget_edited_after_the_apply(graph):
+    plan = ok(meta_write.meta_plan_budget_change("adset", "201", 5500, client_id="acme"))
+    approve(plan)
+    assert apply(plan)["status"] == "applied"
+    graph.entities["201"]["daily_budget"] = "4000"  # edited in Ads Manager
+    out = write_core.rollback_plan(clients.resolve("acme"), "meta", plan["plan_id"])
+    assert out["error"] == "no_inverse" and out["changed_since"] == ["op1"], out
+
+
 def test_pause_rollback_is_an_activation_refused_unless_allowed(graph):
     plan = ok(meta_write.meta_plan_pause("campaign", ("101",), client_id="acme"))
     assert apply(plan)["status"] == "applied"
