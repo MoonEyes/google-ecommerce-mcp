@@ -189,6 +189,7 @@ Every refusal is an object with `error`, `detail` (where and why) and `fix`. Not
 | `missing_scope` / write token missing | The Google write token is absent or lacks the scope | `google-ecommerce-mcp setup --client <client> --write` |
 | `project_not_approved` | Google Ads: your Google Cloud project does not have the access level this call needs (Explorer, Basic or Standard), or the account is not a test account while the project is at the test level | See [ADS.md](ADS.md#quotas-access-levels-and-limits); use a test account or request a higher access level |
 | `execute_failed` | A platform error during apply; earlier operations of the plan may have gone through | Read `audit_log`, then check the platform. Use `rollback_plan` if it applies |
+| `outcome_unknown` | `rollback_plan`: ops were sent but their answer was lost, so they may or may not have been applied (listed in `unconfirmed`) | Check the entities on the platform before planning anything |
 
 ## What is not covered
 
