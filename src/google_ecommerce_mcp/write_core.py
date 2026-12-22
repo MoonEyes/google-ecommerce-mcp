@@ -270,7 +270,8 @@ class WriteOp:
 class PlatformHandler:
     """dry_run(ctx, op) -> {"ok", "mode": "native"|"local", "detail"}; snapshot(ctx, op) -> current state or
     None; execute(ctx, op, grant) -> result dict (calls AdsClient.call(..., grant=grant)); invert(op, before)
-    -> inverse op from the fresh snapshot taken at apply (optional, else op.inverse is used)."""
+    -> inverse op from the fresh snapshot taken at apply, None when the op cannot be undone (optional: without
+    invert, op.inverse is used)."""
 
     dry_run: Callable[[Any, WriteOp], dict]
     snapshot: Callable[[Any, WriteOp], dict | None]
@@ -1254,7 +1255,8 @@ def rollback_plan(ctx: ClientContext, platform: str, plan_id: str) -> dict:
                 inv = handler.invert(op, fresh)
             except Exception:
                 inv = None
-        if inv is None and op.rollback == "auto":
+        # The plan-time inverse is only for handlers without invert: None from invert means "nothing to restore".
+        if inv is None and handler.invert is None and op.rollback == "auto":
             inv = op.inverse
         if inv is None:
             not_reversible.append(_cid(op.op_id))
