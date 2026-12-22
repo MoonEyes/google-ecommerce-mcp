@@ -70,6 +70,7 @@ WRITE_RULES = [("POST", _C + "/workspaces", None, "write"), ("POST", _W + "/" + 
                ("PUT", _W + "/" + _K + r"/[0-9]+", None, "write")]
 
 READ = gw.google_read_client(PLATFORM, READ_RULES)
+MAX_LIST_PAGES = 20  # page ceiling of the paginated read lists
 WRITE = gw.google_write_client(PLATFORM, WRITE_RULES, read_rules=SNAPSHOT_RULES)
 
 DEFAULT_WORKSPACE = "default workspace"
@@ -189,6 +190,21 @@ def _write_target(ctx: Any) -> tuple[str, str]:
     return account, container
 
 
+def _all_pages(ctx: Any, url: str, key: str) -> tuple[list, bool, dict | None]:
+    """(items, cut, error) of a paginated Tag Manager list; cut is True when more than MAX_LIST_PAGES exist."""
+    items: list = []
+    token = None
+    for _ in range(MAX_LIST_PAGES):
+        page = gw.read_call(READ, ctx, "GET", url, params={"pageToken": token} if token else None)
+        if "error" in page:
+            return items, False, page
+        items += page.get(key, [])
+        token = page.get("nextPageToken")
+        if not token:
+            break
+    return items, bool(token), None
+
+
 def _read_target(ctx: Any) -> tuple[tuple[str, str] | None, dict | None]:
     """(account id, container id) for the read tools: the numeric ids when configured, else found by listing the
     accounts and containers visible to the read token (public id GTM-XXXX in legacy mode)."""
@@ -198,21 +214,25 @@ def _read_target(ctx: Any) -> tuple[tuple[str, str] | None, dict | None]:
         return (str(account), str(container)), None
     if not (container or public):
         ctx.account("gtm", "container_id")  # raises platform_not_configured with its fix
-    accounts = gw.read_call(READ, ctx, "GET", f"{GTM_API}/accounts")
-    if "error" in accounts:
-        return None, accounts
-    for item in accounts.get("account", []):
+    accounts, cut, error = _all_pages(ctx, f"{GTM_API}/accounts", "account")
+    if error:
+        return None, error
+    for item in accounts:
         acc = str(item.get("accountId", ""))
         if account and acc != str(account):
             continue  # never list the containers of another GTM account
-        listed = gw.read_call(READ, ctx, "GET", f"{GTM_API}/accounts/{acc}/containers")
-        if "error" in listed:
-            return None, listed
-        for c in listed.get("container", []):
+        containers, more, error = _all_pages(ctx, f"{GTM_API}/accounts/{acc}/containers", "container")
+        if error:
+            return None, error
+        cut = cut or more
+        for c in containers:
             if (public and c.get("publicId") == public) or (container and str(c.get("containerId")) == str(container)):
                 return (acc, str(c.get("containerId"))), None
-    return None, {"error": "container_not_found", "detail": f"{public or container} is not visible to the "
+    not_found = {"error": "container_not_found", "detail": f"{public or container} is not visible to the "
                   "authorized Google account", "fix": "check gtm.public_id / gtm.container_id of the client"}
+    if cut:
+        not_found["truncated"] = True  # more pages than read: the container may be further on
+    return None, not_found
 
 
 def _clean_entity(entity: dict) -> dict:
@@ -420,9 +440,6 @@ def gtm_get_variable(variable_id: Annotated[str, Field(description="Numeric vari
     return _get_entity("variable", variable_id, workspace_id, client_id)
 
 
-VERSION_PAGES = 20
-
-
 @gw.tool_guard("current state of the published versions")
 def gtm_versions(limit: Annotated[int, Field(description="Maximum number of versions to return")] = 20,
                  client_id: CLIENT_ID = None) -> dict:
@@ -436,7 +453,7 @@ def gtm_versions(limit: Annotated[int, Field(description="Maximum number of vers
     base = _base(*ids)
     items: list = []
     token = None
-    for _ in range(VERSION_PAGES):
+    for _ in range(MAX_LIST_PAGES):
         headers = gw.read_call(READ, ctx, "GET", f"{base}/version_headers",
                                params={"pageToken": token} if token else None)
         if "error" in headers:
