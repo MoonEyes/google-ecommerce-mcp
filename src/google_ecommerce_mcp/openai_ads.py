@@ -579,6 +579,9 @@ def _insights(url: str, start_date: str, end_date: str, *, timezone: str, time_g
         return encoded_sort
 
     headers = _headers(ctx)  # once for every page of this read
+    wrong = _wrong_account(ctx, headers)
+    if wrong:
+        return wrong
     time_range: dict[str, str] = {"type": "date_range", "since": start_date, "until": end_date}
     if timezone:
         time_range["timezone"] = timezone
@@ -653,6 +656,17 @@ def _mismatch(ctx: Any, actual: Any) -> dict | None:
                    f"openai), or fix the account id (google-ecommerce-mcp client add {ctx.client_id} --replace)"}
 
 
+def _wrong_account(ctx: Any, headers: dict) -> dict | None:
+    """Before reading data for a client with a recorded openai_ads.account_id: ask which account the key answers
+    for (GET /v1/ad_account, cached 300 s). Returns account_mismatch or the lookup error, else None."""
+    if configured_account(ctx) is None:
+        return None
+    resp = CLIENT.call("GET", f"{BASE_URL}/ad_account", headers=headers, cache=True)
+    if "error" in resp:
+        return resp
+    return _mismatch(ctx, resp.get("id"))
+
+
 @guard("current state of the ad account")
 @_contained
 def openai_ads_account(client_id: ClientId = None) -> dict:
@@ -697,6 +711,9 @@ def _list(path: str, ctx: Any, *, parent: dict, limit: int, after: str, before: 
     """GET a documented list endpoint, page by page (_paginate: at most MAX_PAGES pages of MAX_LIST_PAGE rows)."""
     _list_page_args(limit, after, before, order)
     headers = _headers(ctx)  # once for every page
+    wrong = _wrong_account(ctx, headers)
+    if wrong:
+        return _stamp(wrong, ctx)
     params: dict[str, Any] = dict(parent)
     if order:
         params["order"] = order
@@ -990,7 +1007,11 @@ def openai_ads_conversions(
     if event_names:
         body["event_names"] = event_names
     ctx = resolve_client(client_id)
-    resp = CLIENT.call("POST", f"{BASE_URL}/conversions/insights", headers=_headers(ctx), json=body)
+    headers = _headers(ctx)
+    wrong = _wrong_account(ctx, headers)
+    if wrong:
+        return _stamp(wrong, ctx)
+    resp = CLIENT.call("POST", f"{BASE_URL}/conversions/insights", headers=headers, json=body)
     if "error" in resp:
         return _stamp(resp, ctx)
     dropped: set = set()
