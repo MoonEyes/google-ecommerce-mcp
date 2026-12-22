@@ -1024,6 +1024,17 @@ def _gtm_matches(container: dict, wanted: str, scope: Scope) -> bool:
     return wanted in (container.get("publicId"), container.get("containerId"))
 
 
+def _default_workspace(workspaces: list) -> dict:
+    """The container's default workspace: the one named so, else (renamed) the lowest id. The list order says
+    nothing."""
+    def rank(w: dict) -> tuple:
+        number = str(w.get("workspaceId") or w.get("path", "").rsplit("/", 1)[-1])
+        named = str(w.get("name", "")).strip().casefold() == "default workspace"
+        return (not named, int(number) if number.isdigit() else float("inf"))
+
+    return min(workspaces, key=rank)
+
+
 @tool("Tag Manager inventory")
 @_guard("current workspace state, which may differ from the live version")
 def gtm_inventory(client_id: CLIENT_ID = None) -> dict:
@@ -1054,7 +1065,8 @@ def gtm_inventory(client_id: CLIENT_ID = None) -> dict:
             workspaces = fetch("workspaces", f"{GTM_API}/{container['path']}/workspaces", "workspace")
             if not workspaces:
                 return {"error": "no_workspace", "partial_errors": errors}
-            base = f"{GTM_API}/{workspaces[0]['path']}"
+            workspace = _default_workspace(workspaces)
+            base = f"{GTM_API}/{workspace['path']}"
             triggers = dict(BUILT_IN_TRIGGERS)
             triggers.update({t["triggerId"]: t["name"] for t in fetch("triggers", f"{base}/triggers", "trigger")})
             tags = [{"name": t["name"], "type": t["type"], "paused": t.get("paused", False),
@@ -1066,7 +1078,7 @@ def gtm_inventory(client_id: CLIENT_ID = None) -> dict:
             if "error" in live:
                 errors.append({"step": "live version", **live})
                 live = {}
-            result = {"container": public_id, "workspace": workspaces[0].get("name"), "tags": tags,
+            result = {"container": public_id, "workspace": workspace.get("name"), "tags": tags,
                       "triggers": sorted(set(triggers.values())), "variables": variables,
                       "live_version": {"id": live.get("containerVersionId"), "name": live.get("name")}}
             if errors:
