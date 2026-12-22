@@ -405,6 +405,37 @@ def test_write_allow_list_rules_are_pinned_and_without_joker(env):
     assert not any("mutate" in p for _, p in google_ads.ALLOW_LIST.patterns)
 
 
+def _lose_the_answer(env, monkeypatch, nth):
+    """The fake server applies the nth real mutate, then the answer times out."""
+    real, sent = env.request, []
+
+    def request(method, url, **kwargs):
+        response = real(method, url, **kwargs)
+        if url.endswith(":mutate") and not (kwargs.get("json") or {}).get("validateOnly"):
+            sent.append(url)
+            if len(sent) == nth:
+                raise requests.exceptions.ReadTimeout("timed out")
+        return response
+
+    monkeypatch.setattr(env, "request", request)
+
+
+@pytest.mark.parametrize("lost", [1, 2])
+def test_rollback_reports_the_ops_with_an_unknown_outcome(env, monkeypatch, lost):
+    env.configure(acme=policy(ACME_CID, allow_activate=True))
+    env.campaign(ACME_CID, "101")
+    env.campaign(ACME_CID, "102")
+    plan = ok(gads_write.gads_plan_pause_entities(level="campaign", ids=["101", "102"], client_id="acme"))
+    _lose_the_answer(env, monkeypatch, lost)
+    apply(plan)
+    out = write_core.rollback_plan(ctx(), "google_ads", plan["plan_id"])
+    assert out["unconfirmed"] == [f"op{lost}"], out
+    if lost == 1:
+        assert out["error"] == "outcome_unknown"
+    else:
+        assert "op2" in out["summary"] and len(out["ops"]) == 1
+
+
 @pytest.mark.parametrize("url, body, reason", [
     (f"https://googleads.googleapis.com/v26/customers/{ACME_CID}/adGroups:mutate",
      {"operations": [{"update": {"resourceName": "x", "status": "PAUSED"}}], "validateOnly": True},
@@ -478,37 +509,6 @@ def test_rollback_round_trip_budget(env):
     assert back["ops"][0]["changes"] == ["amountMicros: 11000000 -> 10000000"]
     write_core._write_approval("acme", back["plan_id"])
     assert apply(back)["status"] == "applied" and env.entities[name]["amountMicros"] == 10_000_000
-
-
-def _lose_the_answer(env, monkeypatch, nth):
-    """The fake server applies the nth real mutate, then the answer times out."""
-    real, sent = env.request, []
-
-    def request(method, url, **kwargs):
-        response = real(method, url, **kwargs)
-        if url.endswith(":mutate") and not (kwargs.get("json") or {}).get("validateOnly"):
-            sent.append(url)
-            if len(sent) == nth:
-                raise requests.exceptions.ReadTimeout("timed out")
-        return response
-
-    monkeypatch.setattr(env, "request", request)
-
-
-@pytest.mark.parametrize("lost", [1, 2])
-def test_rollback_reports_the_ops_with_an_unknown_outcome(env, monkeypatch, lost):
-    env.configure(acme=policy(ACME_CID, allow_activate=True))
-    env.campaign(ACME_CID, "101")
-    env.campaign(ACME_CID, "102")
-    plan = ok(gads_write.gads_plan_pause_entities(level="campaign", ids=["101", "102"], client_id="acme"))
-    _lose_the_answer(env, monkeypatch, lost)
-    apply(plan)
-    out = write_core.rollback_plan(ctx(), "google_ads", plan["plan_id"])
-    assert out["unconfirmed"] == [f"op{lost}"], out
-    if lost == 1:
-        assert out["error"] == "outcome_unknown"
-    else:
-        assert "op2" in out["summary"] and len(out["ops"]) == 1
 
 
 # ------------------------------------------------------------------ negatives and campaign creation (P1)
