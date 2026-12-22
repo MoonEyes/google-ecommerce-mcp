@@ -407,3 +407,59 @@ def test_write_allow_list_has_no_publish_version_or_delete():
     assert not any(word in p for _, p, _ in rules for word in ("publish", "create_version", "versions"))
     assert set(gtm_tools.VOLUNTARILY_ABSENT) >= {"create_version", "publish", "delete"}
     assert gtm_tools.READ.write_allow_list is None
+
+
+def test_versions_reads_every_page(gworld, monkeypatch):
+    real = gtm_tools.gw.read_call
+
+    def paged(client, ctx, method, url, **kwargs):
+        if not url.endswith("/version_headers"):
+            return real(client, ctx, method, url, **kwargs)
+        if (kwargs.get("params") or {}).get("pageToken") == "p2":
+            return {"containerVersionHeader": [{"containerVersionId": "9", "name": "newest"}]}
+        return {"containerVersionHeader": [{"containerVersionId": "3", "name": "old"}], "nextPageToken": "p2"}
+
+    monkeypatch.setattr(gtm_tools.gw, "read_call", paged)
+    out = gtm_tools.gtm_versions(client_id="acme")
+    assert [v["version_id"] for v in out["versions"]] == ["9", "3"] and out["count"] == 2
+    assert "truncated" not in out
+
+
+def test_read_target_finds_an_account_and_a_container_on_page_two(monkeypatch):
+    class Ctx:
+        def accounts(self, platform):
+            return {"public_id": "GTM-PAGE2"}
+
+    def paged(client, ctx, method, url, **kwargs):
+        second = (kwargs.get("params") or {}).get("pageToken") == "p2"
+        if url.endswith("/accounts"):
+            return {"account": [{"accountId": "2"}]} if second else {"account": [], "nextPageToken": "p2"}
+        if not second:
+            return {"container": [], "nextPageToken": "p2"}
+        return {"container": [{"publicId": "GTM-PAGE2", "containerId": "22"}]}
+
+    monkeypatch.setattr(gtm_tools.gw, "read_call", paged)
+    assert gtm_tools._read_target(Ctx()) == (("2", "22"), None)
+
+
+def test_read_target_says_when_the_container_search_was_cut(monkeypatch):
+    class Ctx:
+        def accounts(self, platform):
+            return {"public_id": "GTM-NONE"}
+
+    monkeypatch.setattr(gtm_tools.gw, "read_call",
+                        lambda *a, **k: {"account": [], "nextPageToken": "again"})
+    ids, error = gtm_tools._read_target(Ctx())
+    assert ids is None and error["error"] == "container_not_found" and error["truncated"] is True
+
+
+def test_versions_says_when_the_list_is_cut(gworld, monkeypatch):
+    real = gtm_tools.gw.read_call
+
+    def endless(client, ctx, method, url, **kwargs):
+        if not url.endswith("/version_headers"):
+            return real(client, ctx, method, url, **kwargs)
+        return {"containerVersionHeader": [{"containerVersionId": "3"}], "nextPageToken": "again"}
+
+    monkeypatch.setattr(gtm_tools.gw, "read_call", endless)
+    assert gtm_tools.gtm_versions(client_id="acme")["truncated"] is True

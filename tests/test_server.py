@@ -720,3 +720,28 @@ def test_gtm_inventory_reads_the_default_workspace(server, monkeypatch, names, e
     tag_urls = [url for _, url, _ in session.calls if url.endswith("/tags")]
     assert tag_urls == [f"{server.GTM_API}/accounts/1/containers/2/workspaces/{expected}/tags"]
     assert result["workspace"] == next(w["name"] for w in spaces if w["workspaceId"] == expected)
+
+
+def _two_pages(key, first, second):
+    def answer(kwargs):
+        if (kwargs.get("params") or {}).get("pageToken") == "p2":
+            return FakeResponse(200, {key: second})
+        return FakeResponse(200, {key: first, "nextPageToken": "p2"})
+    return answer
+
+
+def test_gtm_inventory_reads_every_page(server, monkeypatch):
+    def tag(name):
+        return {"name": name, "type": "googtag"}
+
+    use(server, monkeypatch, [("/tags", _two_pages("tag", [tag("GA4")], [tag("GA4 again")]))] + GTM_RULES[1:])
+    result = server.gtm_inventory()
+    assert [t["name"] for t in result["tags"]] == ["GA4", "GA4 again"] and "partial" not in result
+
+
+def test_gtm_inventory_says_when_a_list_is_cut(server, monkeypatch):
+    endless = FakeResponse(200, {"tag": [{"name": "GA4", "type": "googtag"}], "nextPageToken": "again"})
+    use(server, monkeypatch, [("/tags", endless)] + GTM_RULES[1:])
+    result = server.gtm_inventory()
+    assert result["partial"] is True and result["partial_errors"][0]["step"] == "tags"
+    assert result["partial_errors"][0]["error"] == "truncated"
