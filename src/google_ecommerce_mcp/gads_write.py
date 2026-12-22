@@ -305,11 +305,16 @@ def budget_op(customer: str, budget_id: str, amount_micros: int, *, op_id: str, 
     old = (before or {}).get("amount_micros")
     risk = "high" if isinstance(old, int) and amount_micros > old else "medium"
     currency = (before or {}).get("currency") or "account currency"
+    summary = f"set daily budget {budget_id} to {amount_micros / 1_000_000:g} {currency}"
+    count = (before or {}).get("reference_count")
+    count = int(count) if str(count or "").isdigit() else 0
+    if (before or {}).get("explicitly_shared") or count > 1:  # the summary is what the approval screen shows
+        summary += f" (SHARED budget: {count or 'several'} campaigns change)"
     body = {"operations": [{"update": {"resourceName": name, "amountMicros": str(int(amount_micros))},
                             "updateMask": "amount_micros"}]}
     return WriteOp(op_id=op_id, platform=PLATFORM, account_id=customer, action="budget_change", method="POST",
                    url=_mutate_url(customer, "campaignBudgets"), body=body, risk=risk, financial=True,
-                   summary=f"set daily budget {budget_id} to {amount_micros / 1_000_000:g} {currency}",
+                   summary=summary,
                    before=before, inverse=inverse, rollback="auto" if inverse is not None else "none")
 
 
@@ -553,7 +558,7 @@ def invert(op: WriteOp, before: dict | None) -> WriteOp | None:
         old = before.get("amount_micros")
         if not isinstance(old, int) or isinstance(old, bool) or old <= 0:
             return None
-        return budget_op(customer, entity_id, old, op_id=f"{op.op_id}-rb")
+        return budget_op(customer, entity_id, old, op_id=f"{op.op_id}-rb", before=before)
     return None
 
 
