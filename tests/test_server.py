@@ -389,7 +389,8 @@ def test_gsc_returns_true_totals_units_and_pacific_dates(server, monkeypatch):
     assert result["totals"] == {"clicks": 40, "impressions": 2000, "ctr": 0.02, "position": 12.0}
     assert result["truncated"] is True and "anonymized" in result["totals_note"]
     assert result["metrics"]["ctr"]["unit"] == "ratio 0 to 1" and "lower is better" in result["metrics"]["position"]["definition"]
-    assert result["date_range"]["timezone"] == "America/Los_Angeles" and result["date_range"]["data_complete"] is True
+    assert result["date_range"]["timezone"] == "America/Los_Angeles" and result["date_range"]["data_complete"] is False
+    assert result["date_range"]["settling_from"] == result["date_range"]["end"]
 
 
 def test_gsc_totals_failure_is_partial_not_fatal(server, monkeypatch):

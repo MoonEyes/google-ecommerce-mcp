@@ -54,7 +54,10 @@ def test_loss_gain_and_change_are_joined_on_the_dimension(server, monkeypatch):
     assert result["totals"]["current"]["impressions"] == 400
     assert result["metrics"]["ctr"]["unit"] == "ratio 0 to 1"
     assert "incomplete" in result["date_range"]["note"]
-    assert result["date_range"]["current"]["data_complete"] is True  # same convention as gsc_performance
+    # Search Console still revises its last 3 days, and the period ends 2 days ago
+    assert result["date_range"]["current"]["data_complete"] is False
+    assert result["date_range"]["current"]["settling_from"] == cur_body["endDate"]
+    assert result["date_range"]["previous"]["data_complete"] is True
     assert result["fetched_at"] and result["freshness"]
     assert "dataState" not in cur_body  # gsc_performance does not send it either
 
