@@ -392,6 +392,7 @@ def _cap(limit: int) -> int:
 
 
 GA4_SETTLING_NOTE = "GA4 can still revise the last 24 to 48 hours; compare complete days only"
+GSC_SETTLE_DAYS = 3  # Search Console can still revise its last 3 days
 GSC_SETTLING_NOTE = "Search Console fills the last 2 days late; recent days may be missing or partial"
 
 
@@ -426,8 +427,8 @@ def _ga4_rows(resp: dict, limit: int, date_range: dict | None = None) -> dict:
     return out
 
 
-def metrics_date_range(start: str, end: str, timezone: str | None, note: str) -> dict:
-    return metrics.date_range_info(start, end, timezone, settle_days=2, note=note)
+def metrics_date_range(start: str, end: str, timezone: str | None, note: str, settle_days: int = 2) -> dict:
+    return metrics.date_range_info(start, end, timezone, settle_days=settle_days, note=note)
 
 
 def _ga4_property(property_id: str, scope: Scope | None = None) -> str:
@@ -794,7 +795,7 @@ def gsc_performance(
         if "query" in dimensions:
             out["totals_note"] = "totals include anonymized queries, so they exceed the sum of query rows"
     out["metrics"] = metrics.GSC_METRICS
-    out["date_range"] = metrics_date_range(start, end, metrics.GSC_TIMEZONE, GSC_SETTLING_NOTE)
+    out["date_range"] = metrics_date_range(start, end, metrics.GSC_TIMEZONE, GSC_SETTLING_NOTE, GSC_SETTLE_DAYS)
     if site_url:
         out["site_url"] = _site_url(site_url, scope)
     return out
@@ -838,8 +839,8 @@ def gsc_moves(
                           "query rows, so they are lower than gsc_performance totals")
     out["metrics"] = metrics.GSC_METRICS
     out["date_range"] = {
-        "current": metrics_date_range(*periods[0], metrics.GSC_TIMEZONE, GSC_SETTLING_NOTE),
-        "previous": metrics_date_range(*periods[1], metrics.GSC_TIMEZONE, GSC_SETTLING_NOTE),
+        "current": metrics_date_range(*periods[0], metrics.GSC_TIMEZONE, GSC_SETTLING_NOTE, GSC_SETTLE_DAYS),
+        "previous": metrics_date_range(*periods[1], metrics.GSC_TIMEZONE, GSC_SETTLING_NOTE, GSC_SETTLE_DAYS),
         "note": gsc_tools.MOVES_NOTE}
     if site_url:
         out["site_url"] = _site_url(site_url, scope)
@@ -890,7 +891,7 @@ def gsc_opportunities(
     if dimension == "query":
         out["note"] = opp.ANONYMIZED_NOTE
     out["metrics"] = metrics.GSC_METRICS
-    out["date_range"] = metrics_date_range(start, end, metrics.GSC_TIMEZONE, GSC_SETTLING_NOTE)
+    out["date_range"] = metrics_date_range(start, end, metrics.GSC_TIMEZONE, GSC_SETTLING_NOTE, GSC_SETTLE_DAYS)
     if site_url:
         out["site_url"] = _site_url(site_url, scope)
     return out
