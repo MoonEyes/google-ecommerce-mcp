@@ -558,7 +558,7 @@ def _run(args, effects: list[str]) -> int:
             from .auth import _read_raw
 
             try:
-                existing = _read_raw(args.token_file)
+                existing = _read_raw(merged.get("GOOGLE_TOKEN_FILE"))
             except Exception:  # no keyring backend: treat as no token
                 existing = None
             if existing and input("A Google token is already stored. Authorize again? [y/N] ").strip().lower() not in YES:
@@ -579,7 +579,8 @@ def _run(args, effects: list[str]) -> int:
             scopes = scopes_for(merchant=bool(merged.get("MERCHANT_ACCOUNT_ID")),
                                 indexing=getattr(args, "with_indexing", False))
             print("Your browser will open the Google consent screen. Tick every box.")
-            where = auth.run_setup(str(Path(client_secret).expanduser()), args.token_file, scopes)
+            # Store where the server entry reads it: its GOOGLE_TOKEN_FILE (this run's or a kept one), else keyring.
+            where = auth.run_setup(str(Path(client_secret).expanduser()), merged.get("GOOGLE_TOKEN_FILE"), scopes)
             effects.append("Google token stored")
             print(f"Token stored in {where}.")
 
