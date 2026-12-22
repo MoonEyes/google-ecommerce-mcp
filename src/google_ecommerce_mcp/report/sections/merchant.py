@@ -107,16 +107,20 @@ def render(data: dict, ctx: "ReportContext") -> str:
     if mc is None and not h.ok(perf):
         node = issues if c.state(issues) == "error" else statuses if c.state(statuses) == "error" else perf
         return ctx.unavailable(node, "merchant_center") or ctx.nodata()
-    mc = mc or {"approved": None, "limited": None, "disapproved": None, "truncated": False}
+    mc = mc or {"approved": None, "limited": None, "disapproved": None, "truncated": False, "minimum": False}
     out = []
 
     known = {k: mc.get(k) for k in STATUS_KEYS}
     total = sum(v for v in known.values() if c.is_num(v)) if all(c.is_num(v) for v in known.values()) else None
     scanned = c.num(issues.get("scanned")) if h.ok(issues) else None
     dis = known["disapproved"]
-    if c.is_num(dis):
+    minimum = mc.get("minimum", False)
+    if c.is_num(dis) and not (minimum and dis == 0 and not scanned):
         base = total if total else scanned
-        if dis == 0:
+        if minimum:  # truncated scan: ``scanned`` is not the catalogue, so no total and no share
+            title = (tr(ctx.lang, "merchant.head_min", n=fmt_int(dis, ctx.lang)) if dis
+                     else tr(ctx.lang, "merchant.head_zero_scanned", n=fmt_int(scanned, ctx.lang)))
+        elif dis == 0:
             title = (tr(ctx.lang, "merchant.head_zero_of", total=fmt_int(base, ctx.lang)) if base
                      else tr(ctx.lang, "merchant.head_zero"))
         elif base:
@@ -147,7 +151,8 @@ def render(data: dict, ctx: "ReportContext") -> str:
         else:
             lines.append(f"{ctx.esc(ctx.prev_label_raw())}{ctx.esc(h.colon(ctx))} {ctx.na()}")
         cards.append(ctx.kpi_card(tr(ctx.lang, "merchant." + k),
-                                  ctx.integer(value) if value is not None else ctx.na(), lines))
+                                  (("\u2265\u00a0" if minimum and k == "disapproved" else "") + ctx.integer(value))
+                                  if value is not None else ctx.na(), lines))
     out.append(f'<div class="grid">{"".join(cards)}</div>')
 
     tally = issue_tally(issues)

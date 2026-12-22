@@ -560,4 +560,4 @@ def test_merchant_truncated_scan_gives_no_total_nor_share(severity, lead):
     if severity == "DISAPPROVED":
         data = sanitize(raw)
         assert build_messages(data, "en")[0].title.startswith("At least 50 ")
-        assert "at least 50 " in build_decisions(data, "en")[0]
+        assert "at least 50)" in build_decisions(data, "en")[0]
