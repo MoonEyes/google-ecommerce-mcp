@@ -318,6 +318,13 @@ def test_foreign_account_is_refused_without_any_request(mworld):
     assert mworld.calls == []
 
 
+@pytest.mark.parametrize("collection", ["products", "productInputs"])
+def test_product_name_of_another_account_is_refused_without_any_request(mworld, collection):
+    out = plan(product_id=f"accounts/2222/{collection}/{SKU1}", update_mask=["title"],
+               product_attributes={"title": "x"})
+    assert out["error"] == "id_not_owned" and mworld.calls == []
+
+
 def test_switches_and_tokens(mworld, monkeypatch):
     monkeypatch.setenv("GEM_WRITE", "0")
     assert plan(update_mask=["title"], product_attributes={"title": "x"})["error"] == "write_disabled"
