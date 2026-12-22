@@ -431,6 +431,28 @@ def _lose_the_answer(env, monkeypatch, nth):
     monkeypatch.setattr(env, "request", request)
 
 
+def test_rollback_combines_nothing_to_restore_later_changes_and_unknown_outcomes(env, monkeypatch):
+    env.configure(acme=policy(ACME_CID, allow_activate=True))
+    for campaign_id in ("101", "102", "103", "104"):
+        env.campaign(ACME_CID, campaign_id)
+    names = [f"customers/{ACME_CID}/campaigns/{i}" for i in ("101", "102", "103", "104")]
+    plan = ok(gads_write.gads_plan_pause_entities(level="campaign", ids=["101", "102", "103", "104"],
+                                                  client_id="acme"))
+    env.entities[names[0]]["status"] = "PAUSED"  # op1: already paused at apply, nothing to restore
+    _lose_the_answer(env, monkeypatch, 4)  # op4: applied by the server, answer lost
+    apply(plan)
+    env.entities[names[1]]["status"] = "ENABLED"  # op2: changed after the apply
+    out = write_core.rollback_plan(ctx(), "google_ads", plan["plan_id"])
+    assert "error" not in out, out
+    assert len(out["ops"]) == 1  # only op3 is undone
+    assert sorted(out["not_reversible"]) == ["op1", "op2"]
+    assert out["changed_since"] == ["op2"] and out["unconfirmed"] == ["op4"]
+    assert "not undone here: op2" in out["summary"] and "not undone here: op4" in out["summary"]
+    write_core._write_approval("acme", out["plan_id"])
+    assert apply(out)["status"] == "applied"
+    assert [env.entities[n]["status"] for n in names] == ["PAUSED", "ENABLED", "ENABLED", "PAUSED"]
+
+
 @pytest.mark.parametrize("lost", [1, 2])
 def test_rollback_reports_the_ops_with_an_unknown_outcome(env, monkeypatch, lost):
     env.configure(acme=policy(ACME_CID, allow_activate=True))
