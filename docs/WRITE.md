@@ -111,10 +111,22 @@ You say: *"Pause the campaign 'Brand - old' for acme."* The assistant:
 **Rollback and later changes.** What a rollback restores, and what is checked, when:
 
 - **The value restored** is the one read by the apply itself, as the journal recorded it just before the request (`apply_intent`), never the older value read at plan time. This holds when the plan file could not be updated after the apply. If that value is missing from the journal, disagrees with the plan file, or is only available masked (personal data, secrets), the op is left out and the answer says so.
-- **When `rollback_plan` builds the plan** (Google Ads, Meta, ChatGPT Ads, Meta catalog), each entity is read. An op whose values are no longer the ones the plan wrote (edited since in the platform, stock sold), or that cannot be read, is left out and listed in `changed_since`: undo it in the platform's interface if you still want to.
-- **When the rollback plan is applied** (same four), every entity is read again before anything is sent. If one has changed, the whole apply is refused with `changed_since`; run `rollback_plan` again, which leaves it out. In a plan of several ops, each later op is also read again just before its own request; a change found there stops the apply (`partial`).
-- **What is left:** these platforms are not asked for a conditional write, so a change made in the moment between that last read and the request is still overwritten.
-- **Other platforms:** Merchant Center and Tag Manager compare the entity with what was written when the rollback plan is applied, and refuse the restore; they have no `changed_since`. Search Console only adds or removes a sitemap and compares no value.
+- **What is compared, per family.** "Written" means what the apply being undone sent.
+
+| Family | What the restore sends | What is compared with what was written |
+|---|---|---|
+| Google Ads | The status, or the daily amount of the budget | That field only |
+| Meta | The status, or the daily budget | That field only |
+| ChatGPT Ads | A pause or a status, or the daily budget | That field only |
+| Meta catalog | The item fields the change listed | Those fields only |
+| Merchant Center | A patch limited by its update mask to the attributes the change listed | Those attributes only; the others are not sent |
+| Tag Manager | The **whole** tag, trigger or variable | The **whole** entity: a field added, changed or removed refuses the restore, and the message names it. Ids, path, fingerprint, URL and the defaults `paused: false` and consent `notSet` do not count |
+| Search Console | The addition or removal of a sitemap | No value |
+
+- **When `rollback_plan` builds the plan.** Google Ads, Meta, ChatGPT Ads and the Meta catalog: each entity is read. An op that no longer shows what was written, or cannot be read, is left out and listed in `changed_since`: undo it in the platform's interface if you still want to. Merchant Center and Tag Manager make their comparison here too, as a dry run: a difference refuses the whole rollback plan (`dry_run_failed`).
+- **When the rollback plan is applied.** Everything is read again before anything is sent. Google Ads, Meta, ChatGPT Ads and the Meta catalog: one changed entity refuses the whole apply (`changed_since`, or `snapshot_failed` when the read itself fails); in a plan of several ops, each later op is read once more just before its own request, and a change found there stops the apply (`partial`). Merchant Center and Tag Manager: the comparison is made again just before the request, and a difference fails the op (`precondition_failed`).
+- **What is left:** no write is made conditional on the platform, so a change made between that last read and the request is still overwritten.
+- **Tag Manager, not verified on a real container:** if the real API adds or rewrites a field by itself, a legitimate restore is refused (and nothing is overwritten): restore it by hand.
 
 ## Full example 2: change a Meta daily budget (money, needs your approval)
 

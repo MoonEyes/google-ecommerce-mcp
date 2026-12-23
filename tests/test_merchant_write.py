@@ -388,3 +388,21 @@ def test_plan_tool_annotations_and_client_id(mworld):
         assert "client_id" in tool.inputSchema["properties"], name
         assert "client_id" not in tool.inputSchema.get("required", []), name
     assert not any(word in name for name in names for word in ("insert", "delete", "inventory"))
+
+
+@pytest.mark.parametrize("when", ["before rollback_plan", "after rollback_plan"])
+def test_rollback_keeps_another_attribute_changed_by_hand(mworld, when):
+    """The restore is a PATCH limited by its update mask: what it does not list is not sent."""
+    out = plan(update_mask=["title"], product_attributes={"title": "B"})
+    assert apply("acme", out)["status"] == "applied"
+    if when == "before rollback_plan":
+        attrs(mworld)["availability"] = "OUT_OF_STOCK"
+    rollback = write_core._rollback_tool(out["plan_id"], client_id="acme")
+    assert "error" not in rollback, rollback
+    if when == "after rollback_plan":
+        attrs(mworld)["availability"] = "OUT_OF_STOCK"
+    assert apply("acme", rollback)["status"] == "applied"
+    restore = mworld.writes()[-1]
+    assert restore["params"]["updateMask"] == "productAttributes.title"
+    assert set(restore["json"]["productAttributes"]) == {"title"}
+    assert attrs(mworld)["title"] == "Blue mug" and attrs(mworld)["availability"] == "OUT_OF_STOCK"

@@ -321,9 +321,13 @@ def _canon(value: Any) -> Any:
     return value
 
 
-def _matches(current: dict, expected: dict) -> bool:
-    """Every field of expected has the same value in current (parameters compared in any order)."""
-    return all(_canon(current.get(k)) == _canon(v) for k, v in expected.items())
+def _differences(kind: str, entity: dict, written: dict) -> list[str]:
+    """Fields by which the whole current entity differs from the body written: added, changed or removed
+    (parameters compared in any order; output-only fields and the defaults of _roundtrip do not count)."""
+    current, unknown = _roundtrip(kind, entity)
+    expected, _ = _roundtrip(kind, written)
+    return sorted({k for k in {*current, *expected} if _canon(current.get(k)) != _canon(expected.get(k))}
+                  | set(unknown))
 
 
 def _risk(kind: str, *types: Any) -> str:
@@ -574,12 +578,12 @@ def _preflight(ctx: Any, op: WriteOp) -> list[str]:
         else:
             expected = op.inverse.body if isinstance(op.inverse, WriteOp) and isinstance(op.inverse.body, dict) \
                 else None
-            current, _ = _roundtrip(kind, entity)
             if expected is None:
                 problems.append("a restore must name the change it undoes")
-            elif not _matches(current, expected):
-                problems.append(f"the {kind} changed since the plan being undone was applied; restoring it would "
-                                "overwrite that change: edit it by hand in GTM")
+            elif changed := _differences(kind, entity, expected):  # the restore is a full PUT of the entity
+                problems.append(f"the {kind} changed since the plan being undone was applied (fields: "
+                                f"{', '.join(changed)}); restoring it would overwrite that change: edit it by "
+                                "hand in GTM")
         if entity is not None and str(entity.get(KINDS[kind]["id"])) != str(entity_id):
             problems.append(f"the snapshot is not {kind} {entity_id}")
     else:
