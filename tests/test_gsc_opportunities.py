@@ -64,7 +64,7 @@ def test_output_carries_metrics_freshness_and_the_anonymized_note(server, monkey
     result = server.gsc_opportunities()
     assert result["truncated"] is False and "truncated_note" not in result
     assert result["metrics"]["ctr"]["unit"] == "ratio 0 to 1"
-    assert result["date_range"]["data_complete"] is True
+    assert result["date_range"]["data_complete"] is False  # the last day can still change
     assert result["fetched_at"] and result["freshness"]
     assert "anonymized" in result["note"]
 

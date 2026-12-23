@@ -477,6 +477,10 @@ def merchant_plan_product_patch(
     if blocked:
         return blocked
     lang, label, offer = mt.parse_product_id(product_id)
+    named = re.match(r"accounts/([0-9]+)/", str(product_id or "").strip())
+    if named and named.group(1) != account:
+        return _error(ctx, "id_not_owned", f"product_id names account {named.group(1)}, not account {account}.",
+                      "Pass the client_id that owns this product, or the product id of this client's account.")
     segment = mt.product_segment(lang, label, offer)
     if isinstance(update_mask, str) or not isinstance(update_mask, (list, tuple)):
         raise ValueError("update_mask: a list of attribute names, e.g. [\"title\"]")

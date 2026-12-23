@@ -861,11 +861,21 @@ def _client_live(rows: list[ClientRow], env: dict[str, str]) -> None:
                 result = {"error": "internal_error", "kind": type(exc).__name__}
             if not isinstance(result, dict):
                 result = {"error": "internal_error"}
+            service = service_of[row.platform]
             if "error" not in result:
                 row.live = "ok"
-                continue
-            row.live = str(result.get("error"))
-            problem, command = advice(service_of[row.platform], result, env)
+                # The ids of THIS client, as the tool echoes them: same visibility check as single-account mode.
+                hidden = _visible(service, result, {
+                    "META_AD_ACCOUNT_ID": result.get("configured_account_id"),
+                    "GADS_CUSTOMER_ID": result.get("configured_customer_id"),
+                    "GADS_LOGIN_CUSTOMER_ID": result.get("login_customer_id")})
+                if not hidden:
+                    continue
+                row.live = "not_visible"
+                problem, command = hidden
+            else:
+                row.live = str(result.get("error"))
+                problem, command = advice(service, result, env)
             if command.startswith((f"{guide.CLI} setup", f"{guide.CLI} set-secret")):
                 command = {"google_ads": guide.client_setup_ads_command(row.client_id),
                            "meta": guide.client_secret_command(row.client_id, "meta"),

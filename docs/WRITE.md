@@ -108,6 +108,8 @@ You say: *"Pause the campaign 'Brand - old' for acme."* The assistant:
 
 **Undo.** `rollback_plan(client_id="acme", plan_id="pl_0123456789abcdef")` returns a new plan that restores the previous status. Re-enabling is an activation: the plan is refused unless `allow_activate` is true. Otherwise re-enable the campaign in the Google Ads interface.
 
+**Rollback and later changes.** For Google Ads, Meta, ChatGPT Ads and the Meta catalog, `rollback_plan` reads each entity first. An op whose values are no longer the ones the plan wrote (edited since in the platform, stock sold), or that cannot be read, is left out and listed in `changed_since`: undo it in the platform's interface if you still want to. Merchant Center has its own check and refuses the restore; Tag Manager and Search Console have no `changed_since`.
+
 ## Full example 2: change a Meta daily budget (money, needs your approval)
 
 You say: *"Set the daily budget of Meta campaign 6012345 to 40 euros for acme."* Meta budgets are in minor units (cents), so 40.00 EUR is `4000`.
@@ -187,6 +189,7 @@ Every refusal is an object with `error`, `detail` (where and why) and `fix`. Not
 | `missing_scope` / write token missing | The Google write token is absent or lacks the scope | `google-ecommerce-mcp setup --client <client> --write` |
 | `project_not_approved` | Google Ads: your Google Cloud project does not have the access level this call needs (Explorer, Basic or Standard), or the account is not a test account while the project is at the test level | See [ADS.md](ADS.md#quotas-access-levels-and-limits); use a test account or request a higher access level |
 | `execute_failed` | A platform error during apply; earlier operations of the plan may have gone through | Read `audit_log`, then check the platform. Use `rollback_plan` if it applies |
+| `outcome_unknown` | `rollback_plan`: ops were sent but their answer was lost, so they may or may not have been applied (listed in `unconfirmed`) | Check the entities on the platform before planning anything |
 
 ## What is not covered
 

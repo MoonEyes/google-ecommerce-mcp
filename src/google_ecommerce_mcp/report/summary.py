@@ -136,7 +136,7 @@ def merchant_counts(data: dict) -> dict | None:
     if c.state(statuses) != "ok" and c.state(issues_node) != "ok":
         return None
     out: dict[str, Any] = {"disapproved": None, "limited": None, "approved": None, "top_issue": None,
-                           "top_issue_count": None, "truncated": False}
+                           "top_issue_count": None, "truncated": False, "minimum": False}
     if c.state(statuses) == "ok":
         for key in ("approved", "limited", "disapproved"):
             out[key] = c.num(statuses.get(key))
@@ -152,6 +152,7 @@ def merchant_counts(data: dict) -> dict | None:
                 tally[label] = tally.get(label, 0) + 1
         if out["disapproved"] is None:
             out["disapproved"] = disapproved
+            out["minimum"] = issues_node.get("truncated") is True  # the scan stopped before the end
         if tally:
             top = sorted(tally.items(), key=lambda kv: (-kv[1], kv[0]))[0]
             out["top_issue"], out["top_issue_count"] = top
@@ -214,7 +215,8 @@ def build_messages(data: dict, lang: str) -> list[Message]:
         count = fmt_int(mc["disapproved"], lang)
         detail = (tr(lang, "msg.merchant.detail", issue=mc["top_issue"],
                      issue_count=fmt_int(mc["top_issue_count"], lang)) if mc["top_issue"] else "")
-        out.append(Message(count, tr(lang, "msg.merchant.title", count=count), detail,
+        title = "msg.merchant.title_min" if mc["minimum"] else "msg.merchant.title"
+        out.append(Message(f"\u2265\u00a0{count}" if mc["minimum"] else count, tr(lang, title, count=count), detail,
                            assess(complete=True, partial=mc["truncated"]), "merchant"))
 
     gsc = c.view(data, "search_console", "totals")
@@ -259,19 +261,24 @@ def build_decisions(data: dict, lang: str) -> list[str]:
     steps: list[str] = []
     mc = merchant_counts(data)
     if mc and c.is_num(mc["disapproved"]) and mc["disapproved"] > 0 and mc["top_issue"]:
-        steps.append(tr(lang, "dec.merchant", count=fmt_int(mc["disapproved"], lang), issue=mc["top_issue"],
+        key = "dec.merchant_min" if mc["minimum"] else "dec.merchant"
+        steps.append(tr(lang, key, count=fmt_int(mc["disapproved"], lang), issue=mc["top_issue"],
                         issue_count=fmt_int(mc["top_issue_count"], lang)))
 
     cur_q = c.view(data, "search_console", "queries")
     prev_q = c.view(data, "search_console", "queries", "previous")
     if c.state(cur_q) == "ok" and c.state(prev_q) == "ok":
-        comparison = compare_periods(agg_from_gsc_rows(c.rows(cur_q)), agg_from_gsc_rows(c.rows(prev_q)))
-        if comparison.losers:
-            lo = comparison.losers[0]
+        cur, prev = agg_from_gsc_rows(c.rows(cur_q)), agg_from_gsc_rows(c.rows(prev_q))
+        comparison = compare_periods(cur, prev)
+        # A query absent from a truncated list is unknown, not zero (same rule as the SEO section).
+        losers = [m for m in comparison.losers if m.label in cur or cur_q.get("truncated") is not True]
+        winners = [m for m in comparison.winners if m.label in prev or prev_q.get("truncated") is not True]
+        if losers:
+            lo = losers[0]
             steps.append(tr(lang, "dec.gsc_loser", label=lo.label[:80], current=fmt_int(lo.current, lang),
                             previous=fmt_int(lo.previous, lang)))
-        if comparison.winners:
-            wi = comparison.winners[0]
+        if winners:
+            wi = winners[0]
             steps.append(tr(lang, "dec.gsc_winner", label=wi.label[:80], delta=fmt_int(wi.delta, lang)))
 
     overview = c.view(data, "ads_overview")

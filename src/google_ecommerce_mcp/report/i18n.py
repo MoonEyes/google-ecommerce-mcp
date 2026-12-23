@@ -98,6 +98,7 @@ STRINGS: dict[str, dict[str, str]] = {
         "msg.mer.title": "Chaque unité de dépense publicitaire correspond à {mer} unités de revenu GA4 (MER).",
         "msg.mer.detail": "{revenue} de revenu GA4 ÷ {spend} de dépense publicitaire, sans compter deux fois une vente.",
         "msg.merchant.title": "{count} fiches produits sont refusées sur Google Shopping.",
+        "msg.merchant.title_min": "Au moins {count} fiches produits sont refusées sur Google Shopping.",
         "msg.merchant.detail": "Première cause : « {issue} », {issue_count} fiches.",
         "msg.gsc.title_delta": "La recherche Google apporte {clicks} clics, {delta} sur la période précédente ({prev}).",
         "msg.gsc.title": "La recherche Google apporte {clicks} clics sur la période.",
@@ -106,6 +107,8 @@ STRINGS: dict[str, dict[str, str]] = {
         "msg.ads.detail": "{count} régie(s) dans la même devise.",
         "dec.merchant": "Corriger les {count} fiches refusées dans Merchant Center, en commençant par « {issue} » "
                         "({issue_count} fiches).",
+        "dec.merchant_min": "Corriger les fiches refusées dans Merchant Center (au moins {count}), en commençant "
+                            "par « {issue} » (au moins {issue_count} fiches).",
         "dec.gsc_loser": "Examiner la requête « {label} » : {current} clics contre {previous} sur la période "
                          "précédente.",
         "dec.gsc_winner": "Renforcer la requête « {label} », qui gagne {delta} clics sur la période précédente.",
@@ -306,6 +309,7 @@ STRINGS: dict[str, dict[str, str]] = {
         "msg.mer.title": "Each unit of ad spend goes with {mer} units of GA4 revenue (MER).",
         "msg.mer.detail": "{revenue} GA4 revenue ÷ {spend} ad spend, no sale counted twice.",
         "msg.merchant.title": "{count} product listings are disapproved on Google Shopping.",
+        "msg.merchant.title_min": "At least {count} product listings are disapproved on Google Shopping.",
         "msg.merchant.detail": "First cause: “{issue}”, {issue_count} listings.",
         "msg.gsc.title_delta": "Google Search brings {clicks} clicks, {delta} on the previous period ({prev}).",
         "msg.gsc.title": "Google Search brings {clicks} clicks over the period.",
@@ -314,6 +318,8 @@ STRINGS: dict[str, dict[str, str]] = {
         "msg.ads.detail": "{count} platform(s) in the same currency.",
         "dec.merchant": "Fix the {count} disapproved listings in Merchant Center, starting with “{issue}” "
                         "({issue_count} listings).",
+        "dec.merchant_min": "Fix the disapproved listings in Merchant Center (at least {count}), starting with "
+                            "“{issue}” (at least {issue_count} listings).",
         "dec.gsc_loser": "Look into the query “{label}”: {current} clicks against {previous} in the previous "
                          "period.",
         "dec.gsc_winner": "Build on the query “{label}”, up {delta} clicks on the previous period.",
@@ -639,6 +645,8 @@ STRINGS["fr"].update({
     "merchant.disapproved": "Refusées",
     "merchant.head": "{n} fiches refusées sur Google Shopping",
     "merchant.head_of": "{n} fiches refusées sur {total} ({share})",
+    "merchant.head_min": "Au moins {n} fiches refusées sur Google Shopping",
+    "merchant.head_zero_scanned": "Aucun refus trouvé dans les {n} fiches analysées (lecture partielle)",
     "merchant.head_zero": "Aucune fiche refusée sur Google Shopping",
     "merchant.head_zero_of": "Aucune fiche refusée sur {total}",
     "merchant.bar": "État du catalogue Merchant Center : {total} fiches",
@@ -887,6 +895,8 @@ STRINGS["en"].update({
     "merchant.disapproved": "Disapproved",
     "merchant.head": "{n} listings disapproved on Google Shopping",
     "merchant.head_of": "{n} listings disapproved out of {total} ({share})",
+    "merchant.head_min": "At least {n} listings disapproved on Google Shopping",
+    "merchant.head_zero_scanned": "No disapproval found in the {n} listings scanned (partial read)",
     "merchant.head_zero": "No listing disapproved on Google Shopping",
     "merchant.head_zero_of": "No listing disapproved out of {total}",
     "merchant.bar": "Merchant Center catalogue status: {total} listings",

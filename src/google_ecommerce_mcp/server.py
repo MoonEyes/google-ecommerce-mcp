@@ -392,6 +392,7 @@ def _cap(limit: int) -> int:
 
 
 GA4_SETTLING_NOTE = "GA4 can still revise the last 24 to 48 hours; compare complete days only"
+GSC_SETTLE_DAYS = 3  # Search Console can still revise its last 3 days
 GSC_SETTLING_NOTE = "Search Console fills the last 2 days late; recent days may be missing or partial"
 
 
@@ -426,8 +427,8 @@ def _ga4_rows(resp: dict, limit: int, date_range: dict | None = None) -> dict:
     return out
 
 
-def metrics_date_range(start: str, end: str, timezone: str | None, note: str) -> dict:
-    return metrics.date_range_info(start, end, timezone, settle_days=2, note=note)
+def metrics_date_range(start: str, end: str, timezone: str | None, note: str, settle_days: int = 2) -> dict:
+    return metrics.date_range_info(start, end, timezone, settle_days=settle_days, note=note)
 
 
 def _ga4_property(property_id: str, scope: Scope | None = None) -> str:
@@ -794,7 +795,7 @@ def gsc_performance(
         if "query" in dimensions:
             out["totals_note"] = "totals include anonymized queries, so they exceed the sum of query rows"
     out["metrics"] = metrics.GSC_METRICS
-    out["date_range"] = metrics_date_range(start, end, metrics.GSC_TIMEZONE, GSC_SETTLING_NOTE)
+    out["date_range"] = metrics_date_range(start, end, metrics.GSC_TIMEZONE, GSC_SETTLING_NOTE, GSC_SETTLE_DAYS)
     if site_url:
         out["site_url"] = _site_url(site_url, scope)
     return out
@@ -838,8 +839,8 @@ def gsc_moves(
                           "query rows, so they are lower than gsc_performance totals")
     out["metrics"] = metrics.GSC_METRICS
     out["date_range"] = {
-        "current": metrics_date_range(*periods[0], metrics.GSC_TIMEZONE, GSC_SETTLING_NOTE),
-        "previous": metrics_date_range(*periods[1], metrics.GSC_TIMEZONE, GSC_SETTLING_NOTE),
+        "current": metrics_date_range(*periods[0], metrics.GSC_TIMEZONE, GSC_SETTLING_NOTE, GSC_SETTLE_DAYS),
+        "previous": metrics_date_range(*periods[1], metrics.GSC_TIMEZONE, GSC_SETTLING_NOTE, GSC_SETTLE_DAYS),
         "note": gsc_tools.MOVES_NOTE}
     if site_url:
         out["site_url"] = _site_url(site_url, scope)
@@ -890,7 +891,7 @@ def gsc_opportunities(
     if dimension == "query":
         out["note"] = opp.ANONYMIZED_NOTE
     out["metrics"] = metrics.GSC_METRICS
-    out["date_range"] = metrics_date_range(start, end, metrics.GSC_TIMEZONE, GSC_SETTLING_NOTE)
+    out["date_range"] = metrics_date_range(start, end, metrics.GSC_TIMEZONE, GSC_SETTLING_NOTE, GSC_SETTLE_DAYS)
     if site_url:
         out["site_url"] = _site_url(site_url, scope)
     return out
@@ -998,6 +999,7 @@ def merchant_report_query(
 
 # ------------------------------------------------------------------ Tag Manager (read only)
 GTM_API = "https://tagmanager.googleapis.com/tagmanager/v2"
+GTM_MAX_PAGES = 20
 BUILT_IN_TRIGGERS = {"2147479553": "All Pages (built-in)", "2147479573": "Initialization - All Pages (built-in)",
                      "2147479572": "Consent Initialization - All Pages (built-in)"}
 
@@ -1024,6 +1026,17 @@ def _gtm_matches(container: dict, wanted: str, scope: Scope) -> bool:
     return wanted in (container.get("publicId"), container.get("containerId"))
 
 
+def _default_workspace(workspaces: list) -> dict:
+    """The container's default workspace: the one named so, else (renamed) the lowest id. The list order says
+    nothing."""
+    def rank(w: dict) -> tuple:
+        number = str(w.get("workspaceId") or w.get("path", "").rsplit("/", 1)[-1])
+        named = str(w.get("name", "")).strip().casefold() == "default workspace"
+        return (not named, int(number) if number.isdigit() else float("inf"))
+
+    return min(workspaces, key=rank)
+
+
 @tool("Tag Manager inventory")
 @_guard("current workspace state, which may differ from the live version")
 def gtm_inventory(client_id: CLIENT_ID = None) -> dict:
@@ -1039,12 +1052,22 @@ def gtm_inventory(client_id: CLIENT_ID = None) -> dict:
 
     def fetch(step: str, url: str, key: str) -> list:
         """One sub-request; on failure record which part is missing instead of returning an empty list silently."""
-        resp = _call("GET", url, scope=scope)
-        if "error" in resp:
-            errors.append({"step": step, **resp})
-            return []
-        return resp.get(key, [])
+        items: list = []
+        token = None
+        for _ in range(GTM_MAX_PAGES):
+            resp = _call("GET", url, scope=scope, params={"pageToken": token} if token else {})
+            if "error" in resp:
+                errors.append({"step": step, **resp})
+                return items
+            items += resp.get(key, [])
+            token = resp.get("nextPageToken")
+            if not token:
+                return items
+        errors.append({"step": step, "error": "truncated", "detail": f"more than {GTM_MAX_PAGES} pages"})
+        return items
 
+    if accounts.get("nextPageToken"):
+        accounts = {"account": fetch("accounts", f"{GTM_API}/accounts", "account")}
     for account in accounts.get("account", []):
         if account_id and account.get("accountId", account.get("path", "").removeprefix("accounts/")) != account_id:
             continue  # registry mode: never even list the containers of another GTM account
@@ -1054,7 +1077,8 @@ def gtm_inventory(client_id: CLIENT_ID = None) -> dict:
             workspaces = fetch("workspaces", f"{GTM_API}/{container['path']}/workspaces", "workspace")
             if not workspaces:
                 return {"error": "no_workspace", "partial_errors": errors}
-            base = f"{GTM_API}/{workspaces[0]['path']}"
+            workspace = _default_workspace(workspaces)
+            base = f"{GTM_API}/{workspace['path']}"
             triggers = dict(BUILT_IN_TRIGGERS)
             triggers.update({t["triggerId"]: t["name"] for t in fetch("triggers", f"{base}/triggers", "trigger")})
             tags = [{"name": t["name"], "type": t["type"], "paused": t.get("paused", False),
@@ -1066,7 +1090,7 @@ def gtm_inventory(client_id: CLIENT_ID = None) -> dict:
             if "error" in live:
                 errors.append({"step": "live version", **live})
                 live = {}
-            result = {"container": public_id, "workspace": workspaces[0].get("name"), "tags": tags,
+            result = {"container": public_id, "workspace": workspace.get("name"), "tags": tags,
                       "triggers": sorted(set(triggers.values())), "variables": variables,
                       "live_version": {"id": live.get("containerVersionId"), "name": live.get("name")}}
             if errors:

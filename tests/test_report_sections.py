@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 
+from google_ecommerce_mcp.report.summary import build_decisions, build_messages
 from google_ecommerce_mcp.report import render_report, sanitize
 from google_ecommerce_mcp.report.compare import cwv_zone
 from google_ecommerce_mcp.report.i18n import STRINGS
@@ -545,3 +546,32 @@ def test_new_section_modules_parse_as_python_310():
         tree = ast.parse(source, filename=str(path), feature_version=(3, 10))
         assert not any(isinstance(node, ast.Match) for node in ast.walk(tree)), path.name
         assert _fstring_310_violations(source) == [], path.name
+
+
+@pytest.mark.parametrize("truncated", [True, False])
+def test_decisions_do_not_count_a_query_missing_from_a_truncated_list_as_zero(truncated):
+    def queries(name, clicks):
+        rows = [{"query": "stable", "clicks": 100, "impressions": 900, "position": 3.0},
+                {"query": name, "clicks": clicks, "impressions": 900, "position": 7.0}]
+        return {"rows": rows, "truncated": truncated}
+
+    data = sanitize({"sources": {"search_console": {"queries": {"current": queries("new in top", 80),
+                                                                "previous": queries("dropped below cut", 90)}}}})
+    said = " ".join(build_decisions(data, "en"))
+    assert ("dropped below cut" in said) is not truncated
+    assert ("new in top" in said) is not truncated
+
+
+@pytest.mark.parametrize("severity, lead", [("DISAPPROVED", "At least 50 listings disapproved on Google Shopping"),
+                                            ("DEMOTED", "No disapproval found in the 52 listings scanned")])
+def test_merchant_truncated_scan_gives_no_total_nor_share(severity, lead):
+    product = {"issues": [{"severity": severity, "description": "Missing GTIN"}]}
+    raw = {"sources": {"merchant_center": {"product_issues": {"products": [product] * 50, "scanned": 52,
+                                                              "truncated": True}}}}
+    body = text(section("merchant", raw, lang="en"))
+    assert lead in body
+    assert "out of 52" not in body and "96.2" not in body
+    if severity == "DISAPPROVED":
+        data = sanitize(raw)
+        assert build_messages(data, "en")[0].title.startswith("At least 50 ")
+        assert "at least 50)" in build_decisions(data, "en")[0]

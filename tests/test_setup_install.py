@@ -579,3 +579,22 @@ def test_set_secret_refuses_other_names():
     with pytest.raises(SystemExit) as exc:
         main(["set-secret", "google-token"])
     assert exc.value.code == 2
+
+
+def test_reauthorization_writes_the_token_file_of_the_entry(capsys, tmp_path, monkeypatch):
+    from google_ecommerce_mcp import auth
+
+    used = []
+
+    def fake_run_setup(client_secret, token_file, scopes):
+        used.append(token_file)
+        return "fake"
+
+    monkeypatch.setattr(auth, "run_setup", fake_run_setup)
+    monkeypatch.delenv("GOOGLE_TOKEN_FILE", raising=False)
+    cfg = tmp_path / "c.json"
+    token_file = str(tmp_path / "google-token.json")
+    assert install(capsys, cfg, "--ga4", "1", "--token-file", token_file, "--skip-auth")[0] == 0
+    secret = client_secret(tmp_path)
+    assert install(capsys, cfg, "--merchant", "555", "--client-secret", str(secret))[0] == 0
+    assert used == [token_file]

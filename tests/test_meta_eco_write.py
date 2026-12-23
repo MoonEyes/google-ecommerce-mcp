@@ -191,6 +191,15 @@ def test_price_plan_needs_approval_then_rolls_back(graph):
     assert_bearer_only(graph)
 
 
+def test_rollback_does_not_overwrite_stock_sold_after_the_apply(graph):
+    graph.items[ITEM]["inventory"] = 10
+    p = plan(inventory=50)
+    assert apply(p)["status"] == "applied"
+    graph.items[ITEM]["inventory"] = 2  # sales
+    out = write_core.rollback_plan(resolve("acme"), "meta_eco", p["plan_id"])
+    assert out["error"] == "no_inverse" and out["changed_since"] == ["op1"], out
+
+
 def test_unknown_previous_value_means_no_automatic_rollback(graph):
     p = plan(sale_price=999)  # the item has no sale price today
     assert "error" not in p, p

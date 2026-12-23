@@ -270,7 +270,8 @@ class WriteOp:
 class PlatformHandler:
     """dry_run(ctx, op) -> {"ok", "mode": "native"|"local", "detail"}; snapshot(ctx, op) -> current state or
     None; execute(ctx, op, grant) -> result dict (calls AdsClient.call(..., grant=grant)); invert(op, before)
-    -> inverse op from the fresh snapshot taken at apply (optional, else op.inverse is used)."""
+    -> inverse op from the fresh snapshot taken at apply, None when the op cannot be undone (optional: without
+    invert, op.inverse is used)."""
 
     dry_run: Callable[[Any, WriteOp], dict]
     snapshot: Callable[[Any, WriteOp], dict | None]
@@ -280,6 +281,9 @@ class PlatformHandler:
     # by write_core, never the body the builder wrote). When set, the 24 h budget baseline keys an entity on
     # (platform, normalized account, entity_key) only: the URL and the body no longer count.
     entity_key: Callable[[Any, WriteOp], str] | None = None
+    # check_drift: rollback_plan first reads the entity and leaves out an op whose values are no longer the ones
+    # it wrote. Needs an invert that, applied to the inverse op and the current state, gives the op back.
+    check_drift: bool = False
 
 
 _HANDLERS: dict[str, PlatformHandler] = {}
@@ -1214,6 +1218,37 @@ def apply_plan(ctx: ClientContext, platform: str, plan_id: str, confirmation_tok
 
 
 # ------------------------------------------------------------------ rollback
+def _changed_since(ctx: Any, handler: PlatformHandler, op: WriteOp, inv: WriteOp) -> bool:
+    """True when the entity no longer shows what op wrote, or cannot be read (restoring would overwrite)."""
+    try:
+        back = handler.invert(inv, handler.snapshot(ctx, inv))
+    except Exception:
+        return True
+    if back is None:
+        return True
+    written = [{k: v for k, v in (body or {}).items() if k != "currency"} for body in (back.body, op.body)]
+    return written[0] != written[1]
+
+
+# Errors after which the platform may still have applied the request (answer lost or unreadable).
+_UNKNOWN_OUTCOMES = frozenset({"network", "execute_failed", "response_too_large", "bad_answer", "bad_result"})
+
+
+def _unconfirmed_ops(entries: list[dict]) -> list[str]:
+    """Op ids that were sent (apply_intent) with no certain result."""
+    results = {e.get("op_id"): e for e in entries if e.get("kind") == "apply_result"}
+    unknown = []
+    for op_id in [e.get("op_id") for e in entries if e.get("kind") == "apply_intent"]:
+        result = results.get(op_id)
+        detail = (result or {}).get("detail")
+        status = detail.get("http_status") if isinstance(detail, dict) else None
+        if result is None or (result.get("status") != "ok" and (
+                not isinstance(detail, dict) or detail.get("error") in _UNKNOWN_OUTCOMES
+                or (isinstance(status, int) and status >= 500))):
+            unknown.append(_cid(op_id))
+    return unknown
+
+
 def rollback_plan(ctx: ClientContext, platform: str, plan_id: str) -> dict:
     """A NEW plan undoing the applied ops of plan_id (reverse order), through create_plan. Never raises."""
     cid = ctx.client_id
@@ -1229,10 +1264,15 @@ def rollback_plan(ctx: ClientContext, platform: str, plan_id: str) -> dict:
         return _err("platform_mismatch", f"Plan {plan_id}: platform {doc.get('platform')!r}, not {platform!r}.",
                     "Pass the plan's platform.", client_id=cid)
     try:
-        results = journal.entries(cid, plan_id=plan_id, kinds=("apply_result",), strict=True)
+        entries = journal.entries(cid, plan_id=plan_id, kinds=("apply_intent", "apply_result"), strict=True)
     except JournalError as exc:
         return _journal_unreadable(cid, exc, "Rollback refused")
-    done = {e.get("op_id") for e in results if e.get("status") == "ok"}
+    done = {e.get("op_id") for e in entries if e.get("kind") == "apply_result" and e.get("status") == "ok"}
+    unconfirmed = _unconfirmed_ops(entries)
+    if not done and unconfirmed:
+        return _err("outcome_unknown", f"Plan {plan_id}: {', '.join(unconfirmed)} may or may not have been applied.",
+                    "Check the entities on the platform before planning anything.", client_id=cid,
+                    unconfirmed=unconfirmed)
     if not done:
         return _err("nothing_to_rollback", f"Plan {plan_id}: no op of this plan was applied.",
                     "Nothing to undo.", client_id=cid)
@@ -1243,6 +1283,7 @@ def rollback_plan(ctx: ClientContext, platform: str, plan_id: str) -> dict:
     applied = doc.get("applied") or {}
     inverse_ops: list[WriteOp] = []
     not_reversible: list[str] = []
+    changed_since: list[str] = []
     for data in reversed(doc.get("ops", [])):
         op = op_from_dict(data)
         if op.op_id not in done:
@@ -1254,9 +1295,14 @@ def rollback_plan(ctx: ClientContext, platform: str, plan_id: str) -> dict:
                 inv = handler.invert(op, fresh)
             except Exception:
                 inv = None
-        if inv is None and op.rollback == "auto":
+        # The plan-time inverse is only for handlers without invert: None from invert means "nothing to restore".
+        if inv is None and handler.invert is None and op.rollback == "auto":
             inv = op.inverse
         if inv is None:
+            not_reversible.append(_cid(op.op_id))
+            continue
+        if handler.check_drift and _changed_since(ctx, handler, op, inv):
+            changed_since.append(_cid(op.op_id))
             not_reversible.append(_cid(op.op_id))
             continue
         if inv.inverse is None:  # so the rollback itself can be rolled back
@@ -1265,12 +1311,20 @@ def rollback_plan(ctx: ClientContext, platform: str, plan_id: str) -> dict:
         inverse_ops.append(dataclasses.replace(inv, before=None if not write_policy.is_create(inv)
                                                else inv.before))
     if not inverse_ops:
+        why = (f" Changed since the apply, or unreadable: {', '.join(changed_since)}." if changed_since else "")
         return _err("no_inverse", f"Plan {plan_id}: none of the applied ops can be undone automatically "
-                    f"({', '.join(not_reversible)}).", "Undo it in the platform's interface.", client_id=cid,
-                    not_reversible=not_reversible)
+                    f"({', '.join(not_reversible)}).{why}", "Undo it in the platform's interface.", client_id=cid,
+                    not_reversible=not_reversible, changed_since=changed_since, unconfirmed=unconfirmed)
     result = create_plan(ctx, platform, inverse_ops, title=f"Rollback of {plan_id}: {doc.get('title', '')}")
     result["rollback_of"] = plan_id
     result["not_reversible"] = not_reversible
+    result["changed_since"] = changed_since
+    result["unconfirmed"] = unconfirmed
+    if changed_since and "summary" in result:
+        result["summary"] += (f"\nChanged since the apply (or unreadable), not undone here: "
+                              f"{', '.join(changed_since)}.")
+    if unconfirmed and "summary" in result:
+        result["summary"] += f"\nOutcome unknown, not undone here: {', '.join(unconfirmed)} (check the platform)."
     if "error" not in result:
         try:
             journal.append(cid, "rollback", plan_id=plan_id, platform=platform, status="planned",

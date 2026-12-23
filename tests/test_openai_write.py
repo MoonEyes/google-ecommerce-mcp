@@ -350,6 +350,14 @@ def test_client_id_is_required_with_two_clients(api, mcp):
 
 
 # ------------------------------------------------------------------ rollback
+def test_rollback_leaves_a_campaign_reactivated_after_the_apply(api, mcp):
+    plan = openai_write.openai_ads_plan_pause("campaign", ["cmpn_1"], client_id="acme")
+    assert apply(plan)["status"] == "applied"
+    api.entities[KEY_ACME][("campaigns", "cmpn_1")]["status"] = "active"  # reactivated in the interface
+    back = write_core._rollback_tool(plan["plan_id"], "acme")
+    assert back["error"] == "no_inverse" and back["changed_since"] == [plan["ops"][0]["op_id"]], back
+
+
 def test_rollback_reactivates_through_a_financial_plan_with_human_approval(api, mcp):
     plan = openai_write.openai_ads_plan_pause("campaign", ["cmpn_1"], client_id="acme")
     assert apply(plan)["status"] == "applied"

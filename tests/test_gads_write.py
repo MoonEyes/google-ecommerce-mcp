@@ -13,6 +13,7 @@ import subprocess
 import sys
 
 import pytest
+import requests
 
 from ads_fakes import FakeResponse, no_network  # noqa: F401  (autouse fixture)
 from clients_fakes import ACME, BETA, setup_env, write_registry
@@ -299,6 +300,17 @@ def test_budget_change_needs_human_approval_then_applies(env):
                                                     "updateMask": "amount_micros"}]}
 
 
+def test_approval_screen_says_a_budget_is_shared(env):
+    env.budget(ACME_CID, "77", 10_000_000, shared=True, refs=12)
+    plan = ok(gads_write.gads_plan_budget_change(daily_budget_micros=11_000_000, budget_id="77", client_id="acme"))
+    shared = "SHARED budget: 12 campaigns change"
+    assert shared in write_core.approval_preview("acme", plan["plan_id"])["text"]
+    write_core._write_approval("acme", plan["plan_id"])
+    assert apply(plan)["status"] == "applied"
+    back = ok(write_core.rollback_plan(ctx(), "google_ads", plan["plan_id"]))
+    assert shared in write_core.approval_preview("acme", back["plan_id"])["text"]
+
+
 def test_budget_change_by_campaign_reads_its_budget(env):
     env.campaign(ACME_CID, "101", budget="77")
     plan = ok(gads_write.gads_plan_budget_change(daily_budget_micros=9_000_000, campaign_id="101",
@@ -404,6 +416,59 @@ def test_write_allow_list_rules_are_pinned_and_without_joker(env):
     assert not any("mutate" in p for _, p in google_ads.ALLOW_LIST.patterns)
 
 
+def _lose_the_answer(env, monkeypatch, nth):
+    """The fake server applies the nth real mutate, then the answer times out."""
+    real, sent = env.request, []
+
+    def request(method, url, **kwargs):
+        response = real(method, url, **kwargs)
+        if url.endswith(":mutate") and not (kwargs.get("json") or {}).get("validateOnly"):
+            sent.append(url)
+            if len(sent) == nth:
+                raise requests.exceptions.ReadTimeout("timed out")
+        return response
+
+    monkeypatch.setattr(env, "request", request)
+
+
+def test_rollback_combines_nothing_to_restore_later_changes_and_unknown_outcomes(env, monkeypatch):
+    env.configure(acme=policy(ACME_CID, allow_activate=True))
+    for campaign_id in ("101", "102", "103", "104"):
+        env.campaign(ACME_CID, campaign_id)
+    names = [f"customers/{ACME_CID}/campaigns/{i}" for i in ("101", "102", "103", "104")]
+    plan = ok(gads_write.gads_plan_pause_entities(level="campaign", ids=["101", "102", "103", "104"],
+                                                  client_id="acme"))
+    env.entities[names[0]]["status"] = "PAUSED"  # op1: already paused at apply, nothing to restore
+    _lose_the_answer(env, monkeypatch, 4)  # op4: applied by the server, answer lost
+    apply(plan)
+    env.entities[names[1]]["status"] = "ENABLED"  # op2: changed after the apply
+    out = write_core.rollback_plan(ctx(), "google_ads", plan["plan_id"])
+    assert "error" not in out, out
+    assert len(out["ops"]) == 1  # only op3 is undone
+    assert sorted(out["not_reversible"]) == ["op1", "op2"]
+    assert out["changed_since"] == ["op2"] and out["unconfirmed"] == ["op4"]
+    assert "not undone here: op2" in out["summary"] and "not undone here: op4" in out["summary"]
+    write_core._write_approval("acme", out["plan_id"])
+    assert apply(out)["status"] == "applied"
+    assert [env.entities[n]["status"] for n in names] == ["PAUSED", "ENABLED", "ENABLED", "PAUSED"]
+
+
+@pytest.mark.parametrize("lost", [1, 2])
+def test_rollback_reports_the_ops_with_an_unknown_outcome(env, monkeypatch, lost):
+    env.configure(acme=policy(ACME_CID, allow_activate=True))
+    env.campaign(ACME_CID, "101")
+    env.campaign(ACME_CID, "102")
+    plan = ok(gads_write.gads_plan_pause_entities(level="campaign", ids=["101", "102"], client_id="acme"))
+    _lose_the_answer(env, monkeypatch, lost)
+    apply(plan)
+    out = write_core.rollback_plan(ctx(), "google_ads", plan["plan_id"])
+    assert out["unconfirmed"] == [f"op{lost}"], out
+    if lost == 1:
+        assert out["error"] == "outcome_unknown"
+    else:
+        assert "op2" in out["summary"] and len(out["ops"]) == 1
+
+
 @pytest.mark.parametrize("url, body, reason", [
     (f"https://googleads.googleapis.com/v26/customers/{ACME_CID}/adGroups:mutate",
      {"operations": [{"update": {"resourceName": "x", "status": "PAUSED"}}], "validateOnly": True},
@@ -442,6 +507,18 @@ def test_dry_run_rule_needs_the_real_flag_and_validates_only(env):
 
 
 # ------------------------------------------------------------------ rollback round trips
+@pytest.mark.parametrize("edited", [9_000_000, 30_000_000])
+def test_rollback_does_not_overwrite_a_budget_edited_after_the_apply(env, edited):
+    env.budget(ACME_CID, "55", 10_000_000)
+    name = f"customers/{ACME_CID}/campaignBudgets/55"
+    plan = ok(gads_write.gads_plan_budget_change(daily_budget_micros=11_000_000, budget_id="55", client_id="acme"))
+    write_core._write_approval("acme", plan["plan_id"])
+    assert apply(plan)["status"] == "applied"
+    env.entities[name]["amountMicros"] = edited  # edited in the Google Ads interface
+    out = write_core.rollback_plan(ctx(), "google_ads", plan["plan_id"])
+    assert out["error"] == "no_inverse" and out["changed_since"] == ["op1"], out
+
+
 def test_rollback_of_a_pause_needs_allow_activate(env):
     env.campaign(ACME_CID, "101")
     plan = ok(gads_write.gads_plan_pause_entities(level="campaign", ids=["101"], client_id="acme"))
@@ -477,6 +554,17 @@ def test_rollback_round_trip_budget(env):
     assert back["ops"][0]["changes"] == ["amountMicros: 11000000 -> 10000000"]
     write_core._write_approval("acme", back["plan_id"])
     assert apply(back)["status"] == "applied" and env.entities[name]["amountMicros"] == 10_000_000
+
+
+def test_rollback_does_not_re_enable_what_was_already_paused_at_apply(env):
+    env.configure(acme=policy(ACME_CID, allow_activate=True))
+    env.campaign(ACME_CID, "101")
+    name = f"customers/{ACME_CID}/campaigns/101"
+    plan = ok(gads_write.gads_plan_pause_entities(level="campaign", ids=["101"], client_id="acme"))
+    env.entities[name]["status"] = "PAUSED"  # paused by someone else between the plan and the apply
+    assert apply(plan)["status"] == "applied"
+    out = write_core.rollback_plan(ctx(), "google_ads", plan["plan_id"])
+    assert out["error"] == "no_inverse" and out["not_reversible"] == ["op1"], out
 
 
 # ------------------------------------------------------------------ negatives and campaign creation (P1)

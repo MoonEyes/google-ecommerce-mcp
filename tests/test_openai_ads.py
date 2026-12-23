@@ -1109,6 +1109,24 @@ def test_key_answering_for_another_account_is_refused(two_clients, monkeypatch):
     assert out["error"] == "account_mismatch" and out["client_id"] == "acme" and "acct_beta" not in json.dumps(out)
 
 
+@pytest.mark.parametrize("read", [
+    lambda: openai_ads.openai_ads_insights(START, END, client_id="acme"),
+    lambda: openai_ads.openai_ads_campaigns(client_id="acme"),
+    lambda: openai_ads.openai_ads_ad_groups(campaign_id="cmp_1", client_id="acme"),
+    lambda: openai_ads.openai_ads_ads(ad_group_id="adg_1", client_id="acme"),
+    lambda: openai_ads.openai_ads_conversions(START, END, "Europe/Paris", "campaign", entity_ids=["cmpn_1"],
+                                              client_id="acme"),
+    lambda: openai_ads.summary(START, END, client_id="acme"),
+], ids=["insights", "campaigns", "ad_groups", "ads", "conversions", "summary"])
+def test_no_read_serves_the_data_of_another_account(two_clients, monkeypatch, read):
+    monkeypatch.setenv("GEM_SECRET_ACME_OPENAI", KEY_BETA)  # acme configured with the key of beta by mistake
+    session = use([("GET", "/v1/ad_account/insights", catch_all), ("GET", "/v1/ad_account", by_key),
+                   ("", catch_all)])
+    out = read()
+    assert out["error"] == "account_mismatch" and out["client_id"] == "acme" and "acct_beta" not in json.dumps(out)
+    assert [c[1].rsplit("/v1/", 1)[1] for c in session.calls] == ["ad_account"]  # nothing else was asked
+
+
 def test_missing_client_key_is_not_configured(two_clients, monkeypatch):
     monkeypatch.delenv("GEM_SECRET_BETA_OPENAI")
     session = use([("", catch_all)])

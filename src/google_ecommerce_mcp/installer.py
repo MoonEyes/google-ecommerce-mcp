@@ -35,6 +35,7 @@ import shutil
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
+from unittest import mock
 
 PACKAGE = "google-ecommerce-mcp"  # published on PyPI
 MAX_CONFIG_BYTES = 5 * 1024 * 1024  # a Claude Desktop config is a few KB; anything bigger is not one
@@ -558,7 +559,7 @@ def _run(args, effects: list[str]) -> int:
             from .auth import _read_raw
 
             try:
-                existing = _read_raw(args.token_file)
+                existing = _read_raw(merged.get("GOOGLE_TOKEN_FILE"))
             except Exception:  # no keyring backend: treat as no token
                 existing = None
             if existing and input("A Google token is already stored. Authorize again? [y/N] ").strip().lower() not in YES:
@@ -579,7 +580,8 @@ def _run(args, effects: list[str]) -> int:
             scopes = scopes_for(merchant=bool(merged.get("MERCHANT_ACCOUNT_ID")),
                                 indexing=getattr(args, "with_indexing", False))
             print("Your browser will open the Google consent screen. Tick every box.")
-            where = auth.run_setup(str(Path(client_secret).expanduser()), args.token_file, scopes)
+            # Store where the server entry reads it: its GOOGLE_TOKEN_FILE (this run's or a kept one), else keyring.
+            where = auth.run_setup(str(Path(client_secret).expanduser()), merged.get("GOOGLE_TOKEN_FILE"), scopes)
             effects.append("Google token stored")
             print(f"Token stored in {where}.")
 
@@ -867,7 +869,11 @@ def _run_client(args, effects: list[str]) -> int:
         if any(getattr(args, attr, None) for attr in INSTALL_FLAGS.values()):
             print(_ct("flags_ignored", command=guide.client_add_command(cid, replace=True)))
     else:
-        code = _add_client_minimal(args, cid, interactive)
+        # A first registry overrides the entry's ids: offer them to `client add` as it does the shell's variables.
+        entry_ids = {var: str(current_env[var]) for keys in clients.LEGACY_ENV.values() for var in keys.values()
+                     if current_env.get(var)}
+        with mock.patch.dict(os.environ, entry_ids):
+            code = _add_client_minimal(args, cid, interactive)
         if code != 0:
             return code
         effects.append(f"client {cid} saved in the registry")
