@@ -108,7 +108,13 @@ You say: *"Pause the campaign 'Brand - old' for acme."* The assistant:
 
 **Undo.** `rollback_plan(client_id="acme", plan_id="pl_0123456789abcdef")` returns a new plan that restores the previous status. Re-enabling is an activation: the plan is refused unless `allow_activate` is true. Otherwise re-enable the campaign in the Google Ads interface.
 
-**Rollback and later changes.** For Google Ads, Meta, ChatGPT Ads and the Meta catalog, `rollback_plan` reads each entity first. An op whose values are no longer the ones the plan wrote (edited since in the platform, stock sold), or that cannot be read, is left out and listed in `changed_since`: undo it in the platform's interface if you still want to. Merchant Center has its own check and refuses the restore; Tag Manager and Search Console have no `changed_since`.
+**Rollback and later changes.** What a rollback restores, and what is checked, when:
+
+- **The value restored** is the one read by the apply itself, as the journal recorded it just before the request (`apply_intent`), never the older value read at plan time. This holds when the plan file could not be updated after the apply. If that value is missing from the journal, disagrees with the plan file, or is only available masked (personal data, secrets), the op is left out and the answer says so.
+- **When `rollback_plan` builds the plan** (Google Ads, Meta, ChatGPT Ads, Meta catalog), each entity is read. An op whose values are no longer the ones the plan wrote (edited since in the platform, stock sold), or that cannot be read, is left out and listed in `changed_since`: undo it in the platform's interface if you still want to.
+- **When the rollback plan is applied** (same four), every entity is read again before anything is sent. If one has changed, the whole apply is refused with `changed_since`; run `rollback_plan` again, which leaves it out. In a plan of several ops, each later op is also read again just before its own request; a change found there stops the apply (`partial`).
+- **What is left:** these platforms are not asked for a conditional write, so a change made in the moment between that last read and the request is still overwritten.
+- **Other platforms:** Merchant Center and Tag Manager compare the entity with what was written when the rollback plan is applied, and refuse the restore; they have no `changed_since`. Search Console only adds or removes a sitemap and compares no value.
 
 ## Full example 2: change a Meta daily budget (money, needs your approval)
 
@@ -189,6 +195,7 @@ Every refusal is an object with `error`, `detail` (where and why) and `fix`. Not
 | `missing_scope` / write token missing | The Google write token is absent or lacks the scope | `google-ecommerce-mcp setup --client <client> --write` |
 | `project_not_approved` | Google Ads: your Google Cloud project does not have the access level this call needs (Explorer, Basic or Standard), or the account is not a test account while the project is at the test level | See [ADS.md](ADS.md#quotas-access-levels-and-limits); use a test account or request a higher access level |
 | `execute_failed` | A platform error during apply; earlier operations of the plan may have gone through | Read `audit_log`, then check the platform. Use `rollback_plan` if it applies |
+| `changed_since` | Apply of a rollback plan: an entity changed after `rollback_plan`, or cannot be read | Run `rollback_plan` again |
 | `outcome_unknown` | `rollback_plan`: ops were sent but their answer was lost, so they may or may not have been applied (listed in `unconfirmed`) | Check the entities on the platform before planning anything |
 
 ## What is not covered

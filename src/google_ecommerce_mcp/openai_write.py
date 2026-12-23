@@ -265,7 +265,7 @@ def invert(op: WriteOp, before: dict | None) -> WriteOp | None:
             return None
         return _status_op(inv_id, op.account_id, collection, entity_id, "active")
     if op.action == "set_status" and (op.body or {}).get("status") == "active":
-        return _pause_op(inv_id, op.account_id, collection, entity_id) if before.get("status") != "active" else None
+        return _pause_op(inv_id, op.account_id, collection, entity_id) if before.get("status") == "paused" else None
     if op.action == "budget_change" and collection == "campaigns":
         old = _daily(before)
         return _budget_op(inv_id, op.account_id, entity_id, old) if old is not None else None

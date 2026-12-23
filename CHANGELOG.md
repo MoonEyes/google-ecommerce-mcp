@@ -2,7 +2,34 @@
 
 ## Unreleased
 
-Nothing yet.
+Bug fixes. **Everything is tested offline only: no real account, and no write was tried on a real platform.**
+
+### Changed: `rollback_plan`
+
+- **It restores the value read by the apply**, taken from the journal, never the older one read at plan time, also when the plan file could not be updated after the apply. When that value is missing or in doubt, the op is not undone and the answer says so.
+- **A rollback plan is checked again when it is applied** (Google Ads, Meta, ChatGPT Ads, Meta catalog): an entity changed since `rollback_plan`, or unreadable, refuses the apply with `changed_since`. What is checked and when: [docs/WRITE.md](docs/WRITE.md).
+- It leaves out an op whose entity changed after the apply (`changed_since`), instead of overwriting the change.
+- "Nothing to restore" no longer falls back on the inverse prepared at plan time.
+- It reports the ops whose outcome is unknown (`unconfirmed`, or the error `outcome_unknown`), also in the text of `no_inverse`.
+
+### Fixed
+
+- A default Search Console period that includes a day Search Console can still revise is flagged `data_complete: false`, with `settling_from`.
+- `gtm_inventory` reads the Default Workspace, not the first one listed.
+- `gtm_inventory` and `gtm_versions` read every page of the Tag Manager lists (up to 20), and say when a list was cut.
+- `doctor --live` checks, for each client, that its accounts are visible.
+- `install` authorizes into the token file the server entry reads.
+- `install --client` pre-fills the first registry from the server entry.
+- The report no longer treats a query absent from a truncated Search Console list as zero clicks.
+- The report gives minimums, not a share, for a truncated Merchant Center scan.
+- Every ChatGPT Ads data read checks the ad account first (`account_mismatch`).
+- `meta_insights` takes the period of a `date_preset` from the preset, not from the rows returned.
+- The approval screen says when a Google Ads budget is shared between campaigns.
+- `merchant_plan_product_patch` refuses a product name of another account.
+
+### Notes for contributors
+
+- `tests/test_meta_eco_write.py::test_tampered_token_is_refused` could leave the signature bytes unchanged and fail; it now alters the first character of the signature.
 
 ## 0.6.0 (2026-10-21)
 
