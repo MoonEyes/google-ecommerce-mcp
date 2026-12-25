@@ -120,12 +120,13 @@ You say: *"Pause the campaign 'Brand - old' for acme."* The assistant:
 | ChatGPT Ads | A pause or a status, or the daily budget | That field only |
 | Meta catalog | The item fields the change listed | Those fields only |
 | Merchant Center | A patch limited by its update mask to the attributes the change listed | Those attributes only; the others are not sent |
-| Tag Manager | The **whole** tag, trigger or variable | The **whole** entity: a field added, changed or removed refuses the restore, and the message names it. Ids, path, fingerprint, URL and the defaults `paused: false` and consent `notSet` do not count |
+| Tag Manager | The **whole** tag, trigger or variable | The **whole** entity: a field added, changed or removed refuses the restore, and the message names it. The entity's own id, the account, container and workspace ids, path, fingerprint, URL and the defaults `paused: false` and consent `notSet` do not count |
 | Search Console | The addition or removal of a sitemap | No value |
 
 - **When `rollback_plan` builds the plan.** Google Ads, Meta, ChatGPT Ads and the Meta catalog: each entity is read. An op that no longer shows what was written, or cannot be read, is left out and listed in `changed_since`: undo it in the platform's interface if you still want to. Merchant Center and Tag Manager make their comparison here too, as a dry run: a difference refuses the whole rollback plan (`dry_run_failed`).
 - **When the rollback plan is applied.** Everything is read again before anything is sent. Google Ads, Meta, ChatGPT Ads and the Meta catalog: one changed entity refuses the whole apply (`changed_since`, or `snapshot_failed` when the read itself fails); in a plan of several ops, each later op is read once more just before its own request, and a change found there stops the apply (`partial`). Merchant Center and Tag Manager: the comparison is made again just before the request, and a difference fails the op (`precondition_failed`).
-- **What is left:** no write is made conditional on the platform, so a change made between that last read and the request is still overwritten.
+- **Tag Manager writes are conditional:** the restore carries the fingerprint read when the rollback plan was built. If the entity was saved again since, even with the same content, it is refused; a change between the last read and the request is refused by Tag Manager.
+- **What is left:** on the other platforms no write is conditional, so a change made between that last read and the request is still overwritten.
 - **Tag Manager, not verified on a real container:** if the real API adds or rewrites a field by itself, a legitimate restore is refused (and nothing is overwritten): restore it by hand.
 
 ## Full example 2: change a Meta daily budget (money, needs your approval)
@@ -207,7 +208,7 @@ Every refusal is an object with `error`, `detail` (where and why) and `fix`. Not
 | `missing_scope` / write token missing | The Google write token is absent or lacks the scope | `google-ecommerce-mcp setup --client <client> --write` |
 | `project_not_approved` | Google Ads: your Google Cloud project does not have the access level this call needs (Explorer, Basic or Standard), or the account is not a test account while the project is at the test level | See [ADS.md](ADS.md#quotas-access-levels-and-limits); use a test account or request a higher access level |
 | `execute_failed` | A platform error during apply; earlier operations of the plan may have gone through | Read `audit_log`, then check the platform. Use `rollback_plan` if it applies |
-| `changed_since` | Apply of a rollback plan: an entity changed after `rollback_plan`, or cannot be read | Run `rollback_plan` again |
+| `changed_since` | Apply of a Google Ads, Meta, ChatGPT Ads or Meta catalog rollback plan: an entity changed after `rollback_plan` | Run `rollback_plan` again |
 | `outcome_unknown` | `rollback_plan`: ops were sent but their answer was lost, so they may or may not have been applied (listed in `unconfirmed`) | Check the entities on the platform before planning anything |
 
 ## What is not covered

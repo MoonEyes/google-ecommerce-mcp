@@ -280,7 +280,7 @@ def test_tag_update_apply_then_rollback(gworld):
     stored = gworld.gtm["6111/2111"]["entities"][("5", "tags")][tag["tagId"]]
     assert stored["name"] == "GA4 purchase" and stored["notes"] == "v1"
     restore = gworld.writes()[-1]
-    assert restore["method"] == "PUT" and restore["params"] is None
+    assert restore["method"] == "PUT" and restore["params"]["fingerprint"] not in (None, tag["fingerprint"])
 
 
 def test_rollback_refused_when_someone_edited_the_tag_since(gworld):
@@ -524,3 +524,31 @@ def test_rollback_of_a_trigger_or_variable_still_works_and_sees_a_field_added_by
     stored.update(notes="by hand", fingerprint="fp-hand")
     again = write_core._rollback_tool(back["plan_id"], client_id="acme")
     assert again["error"] == "dry_run_failed" and "notes" in again["detail"], again
+
+
+def test_restore_is_conditional_on_the_fingerprint_read(gworld, monkeypatch):
+    plan, stored = _renamed_tag(gworld)
+    rollback = write_core._rollback_tool(plan["plan_id"], client_id="acme")
+    assert "error" not in rollback, rollback
+    real = gworld.request
+
+    def request(method, url, **kwargs):
+        if method == "PUT":  # edited by hand between the last read and the write
+            stored.update(paused=True, fingerprint="fp-hand")
+        return real(method, url, **kwargs)
+
+    monkeypatch.setattr(gworld, "request", request)
+    out = apply("acme", rollback)
+    assert out["status"] == "failed", out
+    assert gworld.writes()[-1]["params"]["fingerprint"] != "fp-hand"
+    now = gworld.gtm["6111/2111"]["entities"][("5", "tags")][stored["tagId"]]
+    assert now["paused"] is True and now["name"] == "B"
+
+
+def test_restore_refused_when_the_entity_was_saved_again_after_rollback_plan(gworld):
+    plan, stored = _renamed_tag(gworld)
+    rollback = write_core._rollback_tool(plan["plan_id"], client_id="acme")
+    stored["fingerprint"] = "fp-saved-again"  # same content, another version
+    writes = len(gworld.writes())
+    out = apply("acme", rollback)
+    assert out["status"] == "failed" and len(gworld.writes()) == writes, out

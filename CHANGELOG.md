@@ -9,7 +9,7 @@ Bug fixes. **Everything is tested offline only: no real account, and no write wa
 - **It restores the value read by the apply**, taken from the journal, never the older one read at plan time, also when the plan file could not be updated after the apply. When that value is missing or in doubt, the op is not undone and the answer says so.
 - **A rollback plan is checked again when it is applied** (Google Ads, Meta, ChatGPT Ads, Meta catalog): an entity changed since `rollback_plan`, or unreadable, refuses the apply with `changed_since`. What is checked and when: [docs/WRITE.md](docs/WRITE.md).
 - On Google Ads, Meta, ChatGPT Ads and the Meta catalog, it leaves out an op whose entity changed after the apply (`changed_since`), instead of overwriting the change.
-- **Tag Manager restores compare the whole entity.** The restore replaces the whole tag, trigger or variable, so a field added, changed or removed by hand (a pause, notes, a blocking trigger) now refuses it, and the message names the field. Before, only the fields the change had sent were compared.
+- **Tag Manager restores compare the whole entity.** The restore replaces the whole tag, trigger or variable, so a field added, changed or removed by hand (a pause, notes, a blocking trigger) now refuses it, and the message names the field. Before, only the fields the change had sent were compared. The restore also carries the fingerprint read by `rollback_plan`, so Tag Manager refuses it if the entity was saved since.
 - "Nothing to restore" no longer falls back on the inverse prepared at plan time.
 - It reports the ops whose outcome is unknown (`unconfirmed`, or the error `outcome_unknown`), also in the text of `no_inverse`.
 

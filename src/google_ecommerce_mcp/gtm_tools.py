@@ -584,6 +584,10 @@ def _preflight(ctx: Any, op: WriteOp) -> list[str]:
                 problems.append(f"the {kind} changed since the plan being undone was applied (fields: "
                                 f"{', '.join(changed)}); restoring it would overwrite that change: edit it by "
                                 "hand in GTM")
+            elif not (op.params or {}).get("fingerprint") or \
+                    str((op.params or {}).get("fingerprint")) != str(entity.get("fingerprint")):
+                problems.append(f"the {kind} was saved again since the rollback plan read it, or has no "
+                                "fingerprint: plan the rollback again")
         if entity is not None and str(entity.get(KINDS[kind]["id"])) != str(entity_id):
             problems.append(f"the snapshot is not {kind} {entity_id}")
     else:
@@ -665,6 +669,16 @@ def _invert(op: WriteOp, before: dict | None) -> WriteOp | None:
     return _restore_op(op, before)
 
 
+def _condition(op: WriteOp) -> WriteOp:
+    """A restore is sent with the fingerprint just read: Tag Manager refuses it if the entity moved since."""
+    before = op.before if isinstance(op.before, dict) else {}
+    entity = before.get("entity") if isinstance(before.get("entity"), dict) else {}
+    fingerprint = entity.get("fingerprint")
+    if not str(op.action).endswith("_restore") or not fingerprint:
+        return op
+    return dataclasses.replace(op, params={"fingerprint": str(fingerprint)})
+
+
 def _entity_key(ctx: Any, op: WriteOp) -> str:
     before = op.before if isinstance(op.before, dict) else {}
     kind = str(op.action).partition("_")[0]
@@ -677,7 +691,7 @@ def _entity_key(ctx: Any, op: WriteOp) -> str:
 
 
 HANDLER = PlatformHandler(dry_run=_dry_run, snapshot=_snapshot, execute=_execute, invert=_invert,
-                          entity_key=_entity_key)
+                          entity_key=_entity_key, condition=_condition)
 
 
 # ------------------------------------------------------------------ plan tools

@@ -285,6 +285,9 @@ class PlatformHandler:
     # check_drift: rollback_plan first reads the entity and leaves out an op whose values are no longer the ones
     # it wrote. Needs an invert that, applied to the inverse op and the current state, gives the op back.
     check_drift: bool = False
+    # condition(op) -> op carrying the version of the entity its `before` shows, so that the platform refuses the
+    # write if it moved. Called for rollback plans only, after the read and before the plan is signed.
+    condition: Callable[[WriteOp], WriteOp] | None = None
 
 
 _HANDLERS: dict[str, PlatformHandler] = {}
@@ -721,6 +724,8 @@ def create_plan(ctx: ClientContext, platform: str, ops: Sequence[WriteOp], *, ti
     ops_list, failure = _snapshot_all(ctx, handler, ops, only_missing=True)
     if failure:
         return failure
+    if rollback_of is not None and handler.condition is not None:
+        ops_list = [handler.condition(op) for op in ops_list]
     ops = tuple(ops_list)
     try:
         baseline = _budget_baseline(cid, ctx)
