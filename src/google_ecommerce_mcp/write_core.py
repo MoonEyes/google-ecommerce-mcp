@@ -57,7 +57,8 @@ from typing import TYPE_CHECKING, Any, Callable, Iterable, Optional, Sequence
 from urllib.parse import unquote, urlsplit
 
 from . import write_policy, write_tokens
-from .write_journal import PII_KEYS, Journal, JournalError, canonical_json, safe_id, sha256_hex, state_dir, \
+from .ads_common import REDACTED
+from .write_journal import PII_KEYS, PII_MASK, Journal, JournalError, canonical_json, safe_id, sha256_hex, state_dir, \
     write_private_atomic
 from .write_policy import RISKS, check_ops, policy_hash, write_enabled
 from .write_tokens import TokenError, clamp_ttl, issue_token, verify_token
@@ -284,6 +285,9 @@ class PlatformHandler:
     # check_drift: rollback_plan first reads the entity and leaves out an op whose values are no longer the ones
     # it wrote. Needs an invert that, applied to the inverse op and the current state, gives the op back.
     check_drift: bool = False
+    # condition(op) -> op carrying the version of the entity its `before` shows, so that the platform refuses the
+    # write if it moved. Called for rollback plans only, after the read and before the plan is signed.
+    condition: Callable[[WriteOp], WriteOp] | None = None
 
 
 _HANDLERS: dict[str, PlatformHandler] = {}
@@ -316,12 +320,16 @@ def op_from_dict(data: dict) -> WriteOp:
     return WriteOp(**values)
 
 
-def plan_digest(client_id: str, platform: str, ops: Sequence[WriteOp], phash: str) -> str:
+def plan_digest(client_id: str, platform: str, ops: Sequence[WriteOp], phash: str,
+                rollback_of: str | None = None) -> str:
     """SHA-256 of the canonical plan: client, platform, accounts, ordered ops (method, url, body, params,
-    flags, before, inverse), plan format and the policy hash."""
-    return sha256_hex({"format": PLAN_FORMAT, "client_id": client_id, "platform": platform,
-                       "accounts": sorted({str(op.account_id) for op in ops}),
-                       "ops": [op_to_dict(op) for op in ops], "policy": phash})
+    flags, before, inverse), plan format, the policy hash and, for a rollback, the plan it undoes."""
+    plan = {"format": PLAN_FORMAT, "client_id": client_id, "platform": platform,
+            "accounts": sorted({str(op.account_id) for op in ops}),
+            "ops": [op_to_dict(op) for op in ops], "policy": phash}
+    if rollback_of is not None:
+        plan["rollback_of"] = rollback_of
+    return sha256_hex(plan)
 
 
 _PAYLOAD_ERRORS = (TypeError, ValueError, OverflowError, RecursionError)
@@ -340,10 +348,11 @@ def _payload_invalid(cid: str, ops: Sequence[WriteOp], stage: str) -> dict | Non
 
 
 def _safe_digest(cid: str, platform: str, ops: Sequence[WriteOp], phash: str,
-                 stage: str) -> tuple[str | None, dict | None]:
+                 stage: str,
+                 rollback_of: str | None = None) -> tuple[str | None, dict | None]:
     """(plan_digest, None), or (None, payload_invalid error) when it cannot be computed."""
     try:
-        return plan_digest(cid, platform, ops, phash), None
+        return plan_digest(cid, platform, ops, phash, rollback_of), None
     except _PAYLOAD_ERRORS as exc:
         return None, _err("payload_invalid", f"{stage}: the plan cannot be fingerprinted ({type(exc).__name__}).",
                           _REPLAN, client_id=cid)
@@ -685,7 +694,8 @@ def _snapshot_all(ctx: ClientContext, handler: PlatformHandler, ops: Sequence[Wr
 
 
 # ------------------------------------------------------------------ create
-def create_plan(ctx: ClientContext, platform: str, ops: Sequence[WriteOp], *, title: str) -> dict:
+def create_plan(ctx: ClientContext, platform: str, ops: Sequence[WriteOp], *, title: str,
+                rollback_of: str | None = None) -> dict:
     """Check the policy, dry-run every op, store the plan; returns the readable plan with confirmation_token,
     or an error dict (no token)."""
     cid = ctx.client_id
@@ -714,6 +724,8 @@ def create_plan(ctx: ClientContext, platform: str, ops: Sequence[WriteOp], *, ti
     ops_list, failure = _snapshot_all(ctx, handler, ops, only_missing=True)
     if failure:
         return failure
+    if rollback_of is not None and handler.condition is not None:
+        ops_list = [handler.condition(op) for op in ops_list]
     ops = tuple(ops_list)
     try:
         baseline = _budget_baseline(cid, ctx)
@@ -744,7 +756,7 @@ def create_plan(ctx: ClientContext, platform: str, ops: Sequence[WriteOp], *, ti
     now = _now()
     plan_id = "pl_" + secrets.token_hex(8)
     phash = policy_hash(policy)
-    digest, failure = _safe_digest(cid, platform, ops, phash, "Plan refused")
+    digest, failure = _safe_digest(cid, platform, ops, phash, "Plan refused", rollback_of)
     if failure:
         return failure
     assert digest is not None
@@ -752,6 +764,8 @@ def create_plan(ctx: ClientContext, platform: str, ops: Sequence[WriteOp], *, ti
     doc = {"format": PLAN_FORMAT, "plan_id": plan_id, "client_id": cid, "platform": platform,
            "title": str(title)[:200], "created_at": int(now), "expires_at": expires, "digest": digest,
            "policy_hash": phash, "ops": [op_to_dict(op) for op in ops], "dry_run": dry, "status": "planned"}
+    if rollback_of is not None:
+        doc["rollback_of"] = rollback_of  # part of the digest: apply_plan reads the entities against it
     try:
         token = issue_token(client_id=cid, plan_id=plan_id, platform=platform, digest=digest, exp=expires)
     except TokenError as exc:
@@ -805,7 +819,7 @@ def _approvable(client_id: str, plan_id: str) -> tuple[dict | None, tuple[WriteO
         return None, (), _err("plan_modified", f"Plan {plan_id}: the stored plan is unreadable.", _REPLAN,
                               client_id=client_id)
     digest, failure = _safe_digest(client_id, str(doc.get("platform")), ops, str(doc.get("policy_hash", "")),
-                                   f"Plan {plan_id}")
+                                   f"Plan {plan_id}", doc.get("rollback_of"))
     if failure:
         return None, (), failure
     if digest != doc.get("digest"):
@@ -1094,7 +1108,8 @@ def apply_plan(ctx: ClientContext, platform: str, plan_id: str, confirmation_tok
     if write_policy.live_test() and not ctx.sandbox:
         return _err("sandbox_required", f"GEM_LIVE_TEST=1: client {cid!r} is not marked sandbox.",
                     "Run live tests on a sandbox client only (\"sandbox\": true in clients.json).", client_id=cid)
-    recomputed, failure = _safe_digest(cid, platform, ops, str(doc.get("policy_hash", "")), "Apply refused")
+    recomputed, failure = _safe_digest(cid, platform, ops, str(doc.get("policy_hash", "")), "Apply refused",
+                                       doc.get("rollback_of"))
     if failure:
         return failure
     if recomputed != stored:
@@ -1127,6 +1142,15 @@ def apply_plan(ctx: ClientContext, platform: str, plan_id: str, confirmation_tok
     failure = _payload_invalid(cid, fresh_ops, "Apply refused (re-check)")  # a fresh snapshot may be unhashable
     if failure:
         return failure
+    # A rollback must not overwrite a change made since rollback_plan: compare with the read just above.
+    verify = bool(doc.get("rollback_of")) and handler.check_drift
+    if verify:
+        moved = [_cid(op.op_id) for op in fresh_ops if _moved(handler, op.inverse, op, op.before)]
+        if moved:
+            return _err("changed_since", f"Plan {plan_id}: changed since the apply being undone, or unreadable: "
+                        f"{', '.join(moved)}. Nothing was sent.",
+                        "Plan the rollback again: rollback_plan leaves those out.", client_id=cid,
+                        changed_since=moved)
     try:
         baseline = _budget_baseline(cid, ctx)
     except JournalError as exc:
@@ -1154,6 +1178,18 @@ def apply_plan(ctx: ClientContext, platform: str, plan_id: str, confirmation_tok
     status = "applied"
     applied: dict[str, dict] = {}
     for index, op in enumerate(fresh_ops):
+        if verify and index:  # the earlier requests took time: read this entity again just before its own
+            try:
+                current = handler.snapshot(ctx, op)
+            except Exception:
+                current = None
+            if _moved(handler, op.inverse, op, current):
+                results.append(_err("changed_since", f"op {_cid(op.op_id)}: changed since the apply being undone, "
+                                    "or unreadable.", "Plan the rollback again: rollback_plan leaves it out.",
+                                    op_id=op.op_id, status="not_run"))
+                status = "partial"
+                break
+            op = dataclasses.replace(op, before=current)
         try:
             grant = _make_grant(cid, plan_id, op)
         except (TokenError, TypeError, ValueError) as exc:
@@ -1218,16 +1254,49 @@ def apply_plan(ctx: ClientContext, platform: str, plan_id: str, confirmation_tok
 
 
 # ------------------------------------------------------------------ rollback
-def _changed_since(ctx: Any, handler: PlatformHandler, op: WriteOp, inv: WriteOp) -> bool:
-    """True when the entity no longer shows what op wrote, or cannot be read (restoring would overwrite)."""
+def _moved(handler: PlatformHandler, op: WriteOp | None, inv: WriteOp, current: dict | None) -> bool:
+    """True when current (the entity as read now) no longer shows what op wrote, or cannot be compared:
+    applying inv would overwrite something else."""
+    if op is None or current is None:
+        return True
     try:
-        back = handler.invert(inv, handler.snapshot(ctx, inv))
+        back = handler.invert(inv, current)
     except Exception:
         return True
     if back is None:
         return True
     written = [{k: v for k, v in (body or {}).items() if k != "currency"} for body in (back.body, op.body)]
     return written[0] != written[1]
+
+
+def _changed_since(ctx: Any, handler: PlatformHandler, op: WriteOp, inv: WriteOp) -> bool:
+    """_moved on a fresh read of the entity; a failed read counts as changed."""
+    try:
+        current = handler.snapshot(ctx, inv)
+    except Exception:
+        return True
+    return _moved(handler, op, inv, current)
+
+
+# What the journal writes in place of a value it masks: such a `before` cannot be written back.
+_MASKS = (PII_MASK, REDACTED)
+
+
+def _read_at_apply(entries: list[dict], applied: dict, op_id: str) -> dict | None:
+    """The state of the entity read by the apply that sent op_id, or None when in doubt. The journal
+    (apply_intent before) is the reference, it is written before the request; the plan file only supplies the
+    unmasked copy, and must agree with it. Without that copy, a masked value cannot be trusted."""
+    recorded = None
+    for entry in entries:
+        if entry.get("kind") == "apply_intent" and entry.get("op_id") == op_id:
+            recorded = entry.get("before")
+    if not isinstance(recorded, dict):
+        return None
+    saved = (applied.get(op_id) or {}).get("before")
+    if saved is not None:
+        return saved if journal.masked(saved) == recorded else None
+    text = canonical_json(recorded)
+    return None if any(mask in text for mask in _MASKS) else recorded
 
 
 # Errors after which the platform may still have applied the request (answer lost or unreadable).
@@ -1284,13 +1353,18 @@ def rollback_plan(ctx: ClientContext, platform: str, plan_id: str) -> dict:
     inverse_ops: list[WriteOp] = []
     not_reversible: list[str] = []
     changed_since: list[str] = []
+    unrecorded: list[str] = []
     for data in reversed(doc.get("ops", [])):
         op = op_from_dict(data)
         if op.op_id not in done:
             continue
-        fresh = (applied.get(op.op_id) or {}).get("before")
         inv = None
         if handler.invert is not None:
+            fresh = _read_at_apply(entries, applied, op.op_id)
+            if fresh is None:  # never fall back on the older values read at plan time
+                unrecorded.append(_cid(op.op_id))
+                not_reversible.append(_cid(op.op_id))
+                continue
             try:
                 inv = handler.invert(op, fresh)
             except Exception:
@@ -1305,17 +1379,23 @@ def rollback_plan(ctx: ClientContext, platform: str, plan_id: str) -> dict:
             changed_since.append(_cid(op.op_id))
             not_reversible.append(_cid(op.op_id))
             continue
-        if inv.inverse is None:  # so the rollback itself can be rolled back
+        # inverse = what was written: apply_plan compares with it, and the rollback itself can be rolled back
+        if inv.inverse is None or handler.check_drift:
             inv = dataclasses.replace(inv, inverse=dataclasses.replace(op, inverse=None, before=None),
                                       rollback="auto")
         inverse_ops.append(dataclasses.replace(inv, before=None if not write_policy.is_create(inv)
                                                else inv.before))
     if not inverse_ops:
         why = (f" Changed since the apply, or unreadable: {', '.join(changed_since)}." if changed_since else "")
+        if unrecorded:
+            why += f" Value read at apply missing or in doubt: {', '.join(unrecorded)}."
+        if unconfirmed:
+            why += f" Outcome unknown: {', '.join(unconfirmed)} (check the platform)."
         return _err("no_inverse", f"Plan {plan_id}: none of the applied ops can be undone automatically "
                     f"({', '.join(not_reversible)}).{why}", "Undo it in the platform's interface.", client_id=cid,
                     not_reversible=not_reversible, changed_since=changed_since, unconfirmed=unconfirmed)
-    result = create_plan(ctx, platform, inverse_ops, title=f"Rollback of {plan_id}: {doc.get('title', '')}")
+    result = create_plan(ctx, platform, inverse_ops, title=f"Rollback of {plan_id}: {doc.get('title', '')}",
+                         rollback_of=plan_id)
     result["rollback_of"] = plan_id
     result["not_reversible"] = not_reversible
     result["changed_since"] = changed_since
@@ -1323,6 +1403,9 @@ def rollback_plan(ctx: ClientContext, platform: str, plan_id: str) -> dict:
     if changed_since and "summary" in result:
         result["summary"] += (f"\nChanged since the apply (or unreadable), not undone here: "
                               f"{', '.join(changed_since)}.")
+    if unrecorded and "summary" in result:
+        result["summary"] += (f"\nValue read at apply missing or in doubt, not undone here: "
+                              f"{', '.join(unrecorded)}.")
     if unconfirmed and "summary" in result:
         result["summary"] += f"\nOutcome unknown, not undone here: {', '.join(unconfirmed)} (check the platform)."
     if "error" not in result:

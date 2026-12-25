@@ -297,7 +297,9 @@ def test_global_switch_off_refuses(graph, monkeypatch):
 def test_tampered_token_is_refused(graph):
     p = plan(inventory=2)
     token = p["confirmation_token"]
-    tampered = token[:-1] + ("a" if token[-1] != "a" else "b")  # always differs from the real token
+    # first character of the signature: all its bits count (the last one of a base64 text may not)
+    first = token.index(".") + 1
+    tampered = token[:first] + ("a" if token[first] != "a" else "b") + token[first + 1:]
     out = write_core._apply_tool("meta_apply", "acme", p["plan_id"], tampered, p["confirm"])
     assert "error" in out and graph.posts() == []
 
@@ -311,3 +313,39 @@ def test_tampered_token_is_refused(graph):
 ])
 def test_parse_price(text, currency, minor):
     assert mw.parse_price(text, currency) == minor
+
+
+# ------------------------------------------------------------------ rollback never overwrites a newer value
+def _apply_without_saving_the_plan(monkeypatch, run):
+    """run() while the plan file cannot be re-written: the values read at apply are only in the journal."""
+    def refuse(doc):
+        raise OSError("disk full")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(write_core, "_save_plan", refuse)
+        out = run()
+    assert out["status"] == "applied", out
+
+
+def test_rollback_without_saved_plan_restores_the_stock_read_at_apply(graph, monkeypatch):
+    graph.items[ITEM]["inventory"] = 10
+    p = plan(inventory=50)
+    graph.items[ITEM]["inventory"] = 8  # sales between the plan and the apply
+    _apply_without_saving_the_plan(monkeypatch, lambda: apply(p))
+    back = write_core.rollback_plan(resolve("acme"), "meta_eco", p["plan_id"])
+    assert "error" not in back, back
+    assert write_core.load_plan("acme", back["plan_id"])["ops"][0]["body"] == {"inventory": 8}
+
+
+def test_rollback_apply_stops_when_the_stock_moved_after_rollback_plan(graph):
+    graph.items[ITEM]["inventory"] = 10
+    p = plan(inventory=50)
+    assert apply(p)["status"] == "applied"
+    back = write_core.rollback_plan(resolve("acme"), "meta_eco", p["plan_id"])
+    assert "error" not in back, back
+    if back["human_approval_required"]:
+        approve(back)
+    graph.items[ITEM]["inventory"] = 2  # sales after rollback_plan
+    out = apply(back)
+    assert out["error"] == "changed_since", out
+    assert graph.items[ITEM]["inventory"] == 2

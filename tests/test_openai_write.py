@@ -509,3 +509,44 @@ def test_no_grant_is_reused_and_every_write_had_one(api, mcp, monkeypatch):
     assert len(sent) == 1 and isinstance(sent[0], ads_common.WriteGrant) and sent[0].mac
     assert openai_write.WRITE_CLIENT.call("POST", sent[0].url, headers=openai_ads.headers_for(ctx()),
                                           grant=sent[0])["reason"] == "grant_replayed"
+
+
+# ------------------------------------------------------------------ rollback never overwrites a newer value
+def _apply_without_saving_the_plan(monkeypatch, run):
+    """run() while the plan file cannot be re-written: the values read at apply are only in the journal."""
+    def refuse(doc):
+        raise OSError("disk full")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(write_core, "_save_plan", refuse)
+        out = run()
+    assert out["status"] == "applied", out
+
+
+def test_rollback_without_saved_plan_restores_the_status_read_at_apply(api, mcp, monkeypatch):
+    plan = openai_write.openai_ads_plan_pause("campaign", ["cmpn_1"], client_id="acme")
+    _apply_without_saving_the_plan(monkeypatch, lambda: apply(plan))
+    back = write_core._rollback_tool(plan["plan_id"], "acme")
+    assert "error" not in back and back["ops"][0]["action"] == "set_status", back
+
+
+def test_rollback_without_saved_plan_leaves_a_campaign_paused_before_the_apply(api, mcp, monkeypatch):
+    plan = openai_write.openai_ads_plan_pause("campaign", ["cmpn_1"], client_id="acme")
+    api.entities[KEY_ACME][("campaigns", "cmpn_1")]["status"] = "paused"  # paused by hand before the apply
+    _apply_without_saving_the_plan(monkeypatch, lambda: apply(plan))
+    back = write_core._rollback_tool(plan["plan_id"], "acme")
+    assert back["error"] == "no_inverse", back
+
+
+@pytest.mark.parametrize("by_hand", ["active", "archived"])
+def test_rollback_apply_stops_when_the_campaign_moved_after_rollback_plan(api, mcp, by_hand):
+    plan = openai_write.openai_ads_plan_pause("campaign", ["cmpn_1"], client_id="acme")
+    assert apply(plan)["status"] == "applied"
+    back = write_core._rollback_tool(plan["plan_id"], "acme")
+    assert "error" not in back, back
+    if back["human_approval_required"]:
+        write_core._write_approval("acme", back["plan_id"], approver="test")
+    api.entities[KEY_ACME][("campaigns", "cmpn_1")]["status"] = by_hand  # changed after rollback_plan
+    out = apply(back)
+    assert out["error"] == "changed_since", out
+    assert api.entities[KEY_ACME][("campaigns", "cmpn_1")]["status"] == by_hand
