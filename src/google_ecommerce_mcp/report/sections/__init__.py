@@ -138,6 +138,8 @@ def _daily(cur_node: Any, ref_node: Any, metric: str) -> tuple[list[tuple[str, f
     while day <= end:
         days.append((day.isoformat(), current.get(day)))
         ref.append(reference.get(day))
+        if day == end:
+            break
         day += timedelta(days=1)
     return days, ref if any(v is not None for v in ref) else []
 
