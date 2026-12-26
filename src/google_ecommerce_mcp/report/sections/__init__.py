@@ -110,7 +110,17 @@ def _by_day(node: Any, metric: str, years: int = 0) -> dict[date, float | None]:
         day = _day(row.get("date"))
         if day is None:
             return {}
-        out[shift_year(day, years) if years else day] = _ga4_values(row).get(metric)
+        aligned = day
+        if years:
+            try:
+                aligned = shift_year(day, years)
+            except ValueError:
+                return {}
+            # A leap day has no same calendar day in a non-leap target year.
+            # Never overwrite 28 February with 29 February's value.
+            if aligned.day != day.day:
+                continue
+        out[aligned] = _ga4_values(row).get(metric)
     return out
 
 
