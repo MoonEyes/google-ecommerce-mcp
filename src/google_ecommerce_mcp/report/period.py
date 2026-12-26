@@ -190,20 +190,32 @@ def parse_periods(raw: Any) -> dict[str, Window | None]:
     return {key: parse_window(raw.get(key)) for key in PERIOD_KEYS}
 
 
+def comparable_yoy(current: Window, yoy: Window) -> bool:
+    """True for the exact calendar N-1 window or a same-length, nearby comparison."""
+    if yoy.end >= current.start:
+        return False
+    if yoy == yoy_of(current):
+        return True
+    # A calendar monthly report compares whole months, including February in leap years.
+    # Otherwise preserve the 362–368 day tolerance for a same-length shifted window.
+    return (not current.is_full_month() and current.days == yoy.days
+            and 362 <= (current.start - yoy.start).days <= 368
+            and 362 <= (current.end - yoy.end).days <= 368)
+
+
 def period_warnings(periods: dict[str, Window | None]) -> list[str]:
     """Inconsistencies between the declared periods (plain English, for the input ``errors``).
 
     previous must end before current starts; yoy must end before current starts and sit about one year
-    earlier (the same dates, or the same month). The windows are kept; only the labels change (a previous
-    period that is not the month before is never called "previous month")."""
+    earlier (the same dates, same month, or a nearby window of the same length outside calendar months).
+    The windows are kept; mismatched dates are warned about and labelled as a different comparison period."""
     out: list[str] = []
     cur, prev, yoy = periods.get("current"), periods.get("previous"), periods.get("yoy")
     if cur and prev and prev.end >= cur.start:
         out.append(f"periods.previous ({prev.start_str} to {prev.end_str}) overlaps or follows periods.current "
                    f"({cur.start_str} to {cur.end_str})")
     if cur and yoy:
-        shift = (cur.start - yoy.start).days
-        if yoy.end >= cur.start or (yoy != yoy_of(cur) and not 362 <= shift <= 368):
+        if not comparable_yoy(cur, yoy):
             out.append(f"periods.yoy ({yoy.start_str} to {yoy.end_str}) is not the same dates one year before "
                        f"periods.current ({cur.start_str} to {cur.end_str})")
     return out
