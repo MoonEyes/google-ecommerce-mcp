@@ -106,7 +106,10 @@ def _queries(ctx: "ReportContext", cur_node: Any, prev_node: Any, total_clicks: 
         return ctx.nodata(tr(ctx.lang, "seo.no_queries"))
     prev_ok = h.ok(prev_node)
     prev = agg_from_gsc_rows(c.rows(prev_node), "query") if prev_ok else {}
-    comp = compare_periods(cur, prev)
+    cur_trunc = cur_node.get("truncated") is True
+    prev_trunc = prev_ok and prev_node.get("truncated") is True
+    # An unobserved key in a truncated list is not a zero. Filter BEFORE choosing the movers.
+    comp = compare_periods(cur, prev, mover_eligible=lambda label: _keep_mover(label, cur, prev, cur_trunc, prev_trunc))
     rows = []
     for r in comp.rows[:TOP_QUERIES]:
         p = prev.get(r.label)
@@ -125,9 +128,7 @@ def _queries(ctx: "ReportContext", cur_node: Any, prev_node: Any, total_clicks: 
                      rows, numeric=[1, 2, 3])]
 
     if prev_ok:
-        cur_trunc, prev_trunc = cur_node.get("truncated") is True, prev_node.get("truncated") is True
-        win = [m for m in comp.winners if _keep_mover(m.label, cur, prev, cur_trunc, prev_trunc)][:5]
-        lose = [m for m in comp.losers if _keep_mover(m.label, cur, prev, cur_trunc, prev_trunc)][:5]
+        win, lose = comp.winners[:5], comp.losers[:5]
         if win or lose:
             def signed(v: float) -> str:
                 return ("+" if v > 0 else "−") + fmt_int(abs(v), ctx.lang)
