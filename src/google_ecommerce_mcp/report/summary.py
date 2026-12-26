@@ -18,6 +18,7 @@ from . import contract as c
 from .compare import agg_from_gsc_rows, assess_delta, compare_periods, fmt_delta_pct
 from .confidence import HIGH, LOW, MEDIUM, Confidence, assess, data_complete
 from .i18n import fmt_int, fmt_money, fmt_number, tr
+from .period import parse_periods, yoy_comparison_status
 
 REVENUE_KEYS = ("purchaseRevenue", "totalRevenue")
 ORDER_KEYS = ("ecommercePurchases", "transactions")
@@ -189,7 +190,11 @@ def build_messages(data: dict, lang: str) -> list[Message]:
         else:
             title = tr(lang, "msg.revenue.title", value=value)
         details = []
-        if yoy is not None and yoy != 0:
+        yoy_status = yoy_comparison_status(parse_periods(data.get("periods")))
+        if yoy is not None and yoy_status != "comparable":
+            details.append(tr(lang, "msg.revenue.yoy_mismatch" if yoy_status == "mismatch" else "msg.revenue.yoy_unknown",
+                              yoy=fmt_money(yoy, cur, lang)))
+        elif yoy is not None and yoy != 0:
             info_y = assess_delta(revenue, yoy, "revenue", counts=(orders, ga4_orders(data, "yoy")))
             details.append(tr(lang, "msg.revenue.yoy_ns" if info_y.state == "ns" else "msg.revenue.yoy",
                               yoy=fmt_money(yoy, cur, lang), delta=_pct_words(revenue, yoy, lang)))

@@ -192,7 +192,7 @@ def parse_periods(raw: Any) -> dict[str, Window | None]:
 
 def comparable_yoy(current: Window, yoy: Window) -> bool:
     """True for the exact calendar N-1 window or a same-length, nearby comparison."""
-    if yoy.end >= current.start:
+    if current.start.year <= 1 or yoy.end >= current.start:
         return False
     if yoy == yoy_of(current):
         return True
@@ -201,6 +201,14 @@ def comparable_yoy(current: Window, yoy: Window) -> bool:
     return (not current.is_full_month() and current.days == yoy.days
             and 362 <= (current.start - yoy.start).days <= 368
             and 362 <= (current.end - yoy.end).days <= 368)
+
+
+def yoy_comparison_status(periods: dict[str, Window | None]) -> str:
+    """Comparable dates, incompatible dates, or no attested dates."""
+    current, yoy = periods.get("current"), periods.get("yoy")
+    if current is None or yoy is None:
+        return "unknown"
+    return "comparable" if comparable_yoy(current, yoy) else "mismatch"
 
 
 def period_warnings(periods: dict[str, Window | None]) -> list[str]:
