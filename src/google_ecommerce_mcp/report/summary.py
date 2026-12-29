@@ -269,10 +269,12 @@ def build_decisions(data: dict, lang: str) -> list[str]:
     prev_q = c.view(data, "search_console", "queries", "previous")
     if c.state(cur_q) == "ok" and c.state(prev_q) == "ok":
         cur, prev = agg_from_gsc_rows(c.rows(cur_q)), agg_from_gsc_rows(c.rows(prev_q))
-        comparison = compare_periods(cur, prev)
-        # A query absent from a truncated list is unknown, not zero (same rule as the SEO section).
-        losers = [m for m in comparison.losers if m.label in cur or cur_q.get("truncated") is not True]
-        winners = [m for m in comparison.winners if m.label in prev or prev_q.get("truncated") is not True]
+        # Apply the same rule as the SEO section before ranking and the top-N cut.
+        # A query absent from a truncated list is unknown, not zero.
+        cur_trunc, prev_trunc = cur_q.get("truncated") is True, prev_q.get("truncated") is True
+        comparison = compare_periods(cur, prev, mover_eligible=lambda label:
+                                     (label in cur or not cur_trunc) and (label in prev or not prev_trunc))
+        losers, winners = comparison.losers, comparison.winners
         if losers:
             lo = losers[0]
             steps.append(tr(lang, "dec.gsc_loser", label=lo.label[:80], current=fmt_int(lo.current, lang),

@@ -20,7 +20,7 @@ from .numbers import is_num as _numbers_is_num
 
 import math
 from dataclasses import dataclass, field
-from typing import Any, Iterable, Mapping
+from typing import Any, Callable, Iterable, Mapping
 
 TABLE_ROWS = 1000
 MOVERS_ROWS = 20
@@ -148,13 +148,14 @@ def _by_traffic(item: tuple[str, KeyAgg]) -> tuple[float, float, str]:
     return (-item[1].clicks, -item[1].impressions, item[0])
 
 
-def compare_periods(curr: Mapping[str, KeyAgg], prev: Mapping[str, KeyAgg]) -> Comparison:
-    """Compare two complete per-key aggregates (label -> KeyAgg)."""
+def compare_periods(curr: Mapping[str, KeyAgg], prev: Mapping[str, KeyAgg], *,
+                    mover_eligible: Callable[[str], bool] | None = None) -> Comparison:
+    """Compare per-key aggregates (label -> KeyAgg); filter ineligible movements before the top-N cut."""
     ordered = sorted(curr.items(), key=_by_traffic)
 
     movers: list[Mover] = []
     for key in set(curr) | set(prev):
-        if not key:
+        if not key or (mover_eligible is not None and not mover_eligible(key)):
             continue
         c = curr[key].clicks if key in curr else 0
         p = prev[key].clicks if key in prev else 0
