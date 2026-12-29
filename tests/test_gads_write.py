@@ -766,3 +766,124 @@ def test_invert_restores_from_the_fresh_snapshot():
     created = gads_write.create_campaign_op(ACME_CID, "x", 1_000_000, op_id="c1")
     assert gads_write.invert(created, {"account_id": ACME_CID}) is None
     assert isinstance(op, WriteOp)
+
+
+# ------------------------------------------------------------------ rollback never overwrites a newer value
+def _apply_without_saving_the_plan(monkeypatch, run):
+    """run() while the plan file cannot be re-written: the values read at apply are only in the journal."""
+    def refuse(doc):
+        raise OSError("disk full")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(write_core, "_save_plan", refuse)
+        out = run()
+    assert out["status"] == "applied", out
+
+
+def test_rollback_without_saved_plan_does_not_re_enable_a_campaign_paused_before_the_apply(env, monkeypatch):
+    env.configure(acme=policy(ACME_CID, allow_activate=True))
+    env.campaign(ACME_CID, "101")
+    name = f"customers/{ACME_CID}/campaigns/101"
+    plan = ok(gads_write.gads_plan_pause_entities(level="campaign", ids=["101"], client_id="acme"))
+    env.entities[name]["status"] = "PAUSED"  # paused by hand between the plan and the apply
+    _apply_without_saving_the_plan(monkeypatch, lambda: apply(plan))
+    out = write_core.rollback_plan(ctx(), "google_ads", plan["plan_id"])
+    assert out["error"] == "no_inverse", out
+
+
+def _applied_budget_without_saved_plan(env, monkeypatch) -> tuple[dict, str]:
+    """Planned on 10, edited by hand to 12, applied (11); the plan file is not re-written."""
+    env.budget(ACME_CID, "55", 10_000_000)
+    name = f"customers/{ACME_CID}/campaignBudgets/55"
+    plan = ok(gads_write.gads_plan_budget_change(daily_budget_micros=11_000_000, budget_id="55", client_id="acme"))
+    write_core._write_approval("acme", plan["plan_id"])
+    env.entities[name]["amountMicros"] = 12_000_000
+    _apply_without_saving_the_plan(monkeypatch, lambda: apply(plan))
+    return plan, name
+
+
+def test_rollback_without_saved_plan_restores_the_budget_read_at_apply(env, monkeypatch):
+    plan, name = _applied_budget_without_saved_plan(env, monkeypatch)
+    back = ok(write_core.rollback_plan(ctx(), "google_ads", plan["plan_id"]))
+    assert back["ops"][0]["changes"] == ["amountMicros: 11000000 -> 12000000"]
+
+
+@pytest.mark.parametrize("damage", ["removed", "masked", "differs"])
+def test_rollback_stops_when_the_value_read_at_apply_is_in_doubt(env, monkeypatch, damage):
+    env.budget(ACME_CID, "55", 10_000_000)
+    plan = ok(gads_write.gads_plan_budget_change(daily_budget_micros=11_000_000, budget_id="55", client_id="acme"))
+    write_core._write_approval("acme", plan["plan_id"])
+    if damage == "differs":  # the plan file and the journal disagree
+        assert apply(plan)["status"] == "applied"
+    else:
+        _apply_without_saving_the_plan(monkeypatch, lambda: apply(plan))
+    real = write_core.journal.entries
+
+    def entries(*args, **kwargs):
+        out = real(*args, **kwargs)
+        for entry in out:
+            if entry.get("kind") == "apply_intent":
+                if damage == "removed":
+                    entry.pop("before", None)
+                elif damage == "masked":
+                    entry["before"]["currency"] = "[REDACTED]"
+                else:
+                    entry["before"]["amount_micros"] = 9_000_000
+        return out
+
+    monkeypatch.setattr(write_core.journal, "entries", entries)
+    out = write_core.rollback_plan(ctx(), "google_ads", plan["plan_id"])
+    assert out["error"] == "no_inverse" and out["not_reversible"] == ["op1"], out
+    assert "read at apply" in out["detail"]
+
+
+def test_rollback_apply_stops_when_the_budget_moved_after_rollback_plan(env):
+    env.budget(ACME_CID, "55", 10_000_000)
+    name = f"customers/{ACME_CID}/campaignBudgets/55"
+    plan = ok(gads_write.gads_plan_budget_change(daily_budget_micros=11_000_000, budget_id="55", client_id="acme"))
+    write_core._write_approval("acme", plan["plan_id"])
+    assert apply(plan)["status"] == "applied"
+    back = ok(write_core.rollback_plan(ctx(), "google_ads", plan["plan_id"]))
+    write_core._write_approval("acme", back["plan_id"])
+    env.entities[name]["amountMicros"] = 13_000_000  # edited by hand after rollback_plan
+    sent = len(env.mutates())
+    out = apply(back)
+    assert out["error"] == "changed_since" and out["changed_since"] == ["op1-rb"], out
+    assert len(env.mutates()) == sent and env.entities[name]["amountMicros"] == 13_000_000
+
+
+def test_rollback_apply_reads_each_later_op_again(env, monkeypatch):
+    env.configure(acme=policy(ACME_CID, allow_activate=True))
+    env.campaign(ACME_CID, "101")
+    env.campaign(ACME_CID, "102")
+    names = [f"customers/{ACME_CID}/campaigns/{i}" for i in ("101", "102")]
+    plan = ok(gads_write.gads_plan_pause_entities(level="campaign", ids=["101", "102"], client_id="acme"))
+    assert apply(plan)["status"] == "applied"
+    back = ok(write_core.rollback_plan(ctx(), "google_ads", plan["plan_id"]))  # op2 first, then op1
+    write_core._write_approval("acme", back["plan_id"])
+    real = env.request
+
+    def request(method, url, **kwargs):
+        response = real(method, url, **kwargs)
+        if url.endswith(":mutate") and not (kwargs.get("json") or {}).get("validateOnly"):
+            env.entities[names[0]]["status"] = "ENABLED"  # edited by hand while the first op goes out
+        return response
+
+    monkeypatch.setattr(env, "request", request)
+    sent = len(env.mutates())
+    out = apply(back)
+    assert out["status"] == "partial" and len(env.mutates()) == sent + 1, out
+    assert [r["status"] for r in out["results"]] == ["ok", "not_run"]
+    assert out["results"][1]["error"] == "changed_since"
+
+
+def test_nothing_to_undo_names_the_ops_with_an_unknown_outcome(env, monkeypatch):
+    env.campaign(ACME_CID, "101")
+    env.campaign(ACME_CID, "102")
+    plan = ok(gads_write.gads_plan_pause_entities(level="campaign", ids=["101", "102"], client_id="acme"))
+    env.entities[f"customers/{ACME_CID}/campaigns/101"]["status"] = "PAUSED"
+    _lose_the_answer(env, monkeypatch, 2)
+    apply(plan)
+    out = write_core.rollback_plan(ctx(), "google_ads", plan["plan_id"])
+    assert out["error"] == "no_inverse" and out["unconfirmed"] == ["op2"], out
+    assert "op2" in out["detail"] and "unknown" in out["detail"]

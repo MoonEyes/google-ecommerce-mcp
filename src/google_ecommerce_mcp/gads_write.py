@@ -541,8 +541,7 @@ def invert(op: WriteOp, before: dict | None) -> WriteOp | None:
     """PlatformHandler.invert: the op restoring `before` (the snapshot taken at apply): the previous status of a
     paused / re-enabled entity, the previous daily budget. None for creations (the created campaign is PAUSED;
     remove it in the interface) and when there is nothing to restore."""
-    before = before if isinstance(before, dict) else op.before
-    if not isinstance(before, dict):
+    if not isinstance(before, dict):  # no fallback on op.before: it may be older than the apply
         return None
     name = _target_resource(op)
     parsed = _parse_resource(name)

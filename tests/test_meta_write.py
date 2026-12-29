@@ -746,3 +746,36 @@ def test_existing_read_tools_use_the_clients_token_and_stamp_client_id(graph, mo
     assert session.calls[0][2]["headers"]["Authorization"] == f"Bearer {TOKEN_A}"
     refused = meta_ads.meta_insights(account_id="2221", client_id="acme")
     assert refused["error"] == "id_not_owned" and len(session.calls) == 1
+
+
+# ------------------------------------------------------------------ rollback never overwrites a newer value
+def _apply_without_saving_the_plan(monkeypatch, run):
+    """run() while the plan file cannot be re-written: the values read at apply are only in the journal."""
+    def refuse(doc):
+        raise OSError("disk full")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(write_core, "_save_plan", refuse)
+        out = run()
+    assert out["status"] == "applied", out
+
+
+def test_rollback_without_saved_plan_restores_the_budget_read_at_apply(graph, monkeypatch):
+    plan = ok(meta_write.meta_plan_budget_change("adset", "201", 5500, client_id="acme"))
+    approve(plan)
+    graph.entities["201"]["daily_budget"] = "5200"  # edited in Ads Manager between the plan and the apply
+    _apply_without_saving_the_plan(monkeypatch, lambda: apply(plan))
+    back = ok(write_core.rollback_plan(clients.resolve("acme"), "meta", plan["plan_id"]))
+    assert any("daily_budget: 5500 -> 5200" in c for c in back["ops"][0]["changes"]), back
+
+
+def test_rollback_apply_stops_when_the_budget_moved_after_rollback_plan(graph):
+    plan = ok(meta_write.meta_plan_budget_change("adset", "201", 5500, client_id="acme"))
+    approve(plan)
+    assert apply(plan)["status"] == "applied"
+    back = ok(write_core.rollback_plan(clients.resolve("acme"), "meta", plan["plan_id"]))
+    approve(back)
+    graph.entities["201"]["daily_budget"] = "4000"  # edited in Ads Manager after rollback_plan
+    out = apply(back)
+    assert out["error"] == "changed_since", out
+    assert graph.entities["201"]["daily_budget"] == "4000"
