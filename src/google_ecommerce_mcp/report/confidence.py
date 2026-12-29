@@ -52,7 +52,8 @@ def assess(*, complete: Any = None, count: Any = None, claimed: bool = False, co
     if error:
         return Confidence(LOW, 0.0, ("source_error",))
     reasons: list[str] = []
-    comp = {True: 1.0, None: 0.7, False: 0.4}.get(complete if isinstance(complete, bool) else None, 0.7)
+    complete = complete if isinstance(complete, bool) else None
+    comp = {True: 1.0, None: 0.7, False: 0.4}[complete]
     if complete is False:
         reasons.append("data_settling")
     elif complete is None:
@@ -77,6 +78,9 @@ def assess(*, complete: Any = None, count: Any = None, claimed: bool = False, co
         reasons.append("combined_sources")
     score = (comp * _WEIGHTS["complete"] + vol * _WEIGHTS["volume"] + prov * _WEIGHTS["provenance"])
     level = _band(score)
+    # A high numerical score cannot establish the completeness of settling or unknown days.
+    if complete is not True and level == HIGH:
+        level = MEDIUM
     if partial:
         reasons.append("partial_totals")
         if level == HIGH:
