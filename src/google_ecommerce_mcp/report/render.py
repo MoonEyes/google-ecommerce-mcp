@@ -28,7 +28,7 @@ from .compare import DeltaInfo, assess_delta, fmt_delta_pct, is_small_volume, KI
 from .confidence import Confidence, assess
 from .i18n import (MINUS, fmt_date, fmt_int, fmt_money, fmt_month, fmt_number, fmt_pct, money_digits, norm_lang,
                    tr)
-from .period import GSC_LAG_DAYS, Window, parse_date, parse_periods, period_warnings, previous_of, yoy_of
+from .period import GSC_LAG_DAYS, Window, parse_date, parse_periods, period_warnings, previous_of, yoy_of, yoy_comparison_status
 from .style import css
 from .summary import build_decisions, build_messages, ga4_orders
 
@@ -349,6 +349,9 @@ class ReportContext:
     def yoy_label_raw(self) -> str:
         """'Même mois 2025' only when current is a full month and yoy is that month one year earlier."""
         cur, yoy = self.periods.get("current"), self.periods.get("yoy")
+        status = yoy_comparison_status(self.periods)
+        if status != "comparable":
+            return tr(self.lang, "kpi.yoy_mismatch" if status == "mismatch" else "kpi.yoy_unknown")
         if cur and yoy and cur.is_full_month() and yoy == yoy_of(cur):
             return tr(self.lang, "kpi.yoy_month", year=yoy.start.year)
         return tr(self.lang, "kpi.yoy_period")

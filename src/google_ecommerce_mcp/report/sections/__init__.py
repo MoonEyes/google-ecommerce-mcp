@@ -42,7 +42,7 @@ from typing import TYPE_CHECKING, Any, Callable
 from .. import contract as c
 from ..compare import fmt_delta_pct
 from ..i18n import fmt_date, fmt_int, fmt_money, fmt_number, fmt_pct, tr
-from ..period import parse_date, shift_year
+from ..period import parse_date, shift_year, yoy_comparison_status, yoy_of
 from ..summary import ORDER_KEYS, REVENUE_KEYS, failed_platforms, first_num, ga4_revenue, mer
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -110,7 +110,17 @@ def _by_day(node: Any, metric: str, years: int = 0) -> dict[date, float | None]:
         day = _day(row.get("date"))
         if day is None:
             return {}
-        out[shift_year(day, years) if years else day] = _ga4_values(row).get(metric)
+        aligned = day
+        if years:
+            try:
+                aligned = shift_year(day, years)
+            except ValueError:
+                return {}
+            # A leap day has no same calendar day in a non-leap target year.
+            # Never overwrite 28 February with 29 February's value.
+            if aligned.day != day.day:
+                continue
+        out[aligned] = _ga4_values(row).get(metric)
     return out
 
 
@@ -128,6 +138,8 @@ def _daily(cur_node: Any, ref_node: Any, metric: str) -> tuple[list[tuple[str, f
     while day <= end:
         days.append((day.isoformat(), current.get(day)))
         ref.append(reference.get(day))
+        if day == end:
+            break
         day += timedelta(days=1)
     return days, ref if any(v is not None for v in ref) else []
 
@@ -161,6 +173,10 @@ def render_kpi(data: dict, ctx: "ReportContext") -> str:
     cur, prev, yoy = (_ga4_values(c.totals(n)) for n in (cur_node, prev_node, yoy_node))
     _, currency, _ = ga4_revenue(data)
     prev_ok, yoy_ok = c.state(prev_node) == "ok", c.state(yoy_node) == "ok"
+    yoy_comparable = yoy_comparison_status(ctx.periods) == "comparable"
+    cur_window, yoy_window = ctx.periods.get("current"), ctx.periods.get("yoy")
+    # The daily reference is aligned by calendar date, not just comparable aggregate length.
+    daily_yoy = yoy_node if yoy_comparable and cur_window is not None and yoy_window == yoy_of(cur_window) else None
     sessions_n = (cur["sessions"], prev["sessions"])
     cards = []
     for metric, key in KPI_METRICS:
@@ -174,9 +190,12 @@ def render_kpi(data: dict, ctx: "ReportContext") -> str:
         elif metric == "revenue":  # AOV: basket variance unknown, 5 % fallback (see compare.py)
             kwargs["counts"] = (cur["orders"], prev["orders"])
         lines = []
-        for ok, label_raw, other in ((prev_ok, ctx.prev_label_raw(), prev), (yoy_ok, ctx.yoy_label_raw(), yoy)):
+        for ok, label_raw, other, comparable in ((prev_ok, ctx.prev_label_raw(), prev, True),
+                                                   (yoy_ok, ctx.yoy_label_raw(), yoy, yoy_comparable)):
             other_text = _fmt_kpi(ctx, metric, other[metric], currency, other["orders"]) if ok else "—"
-            if ok and other[metric] is not None and cur[metric] is not None:
+            if ok and other[metric] is not None and not comparable:
+                lines.append(f"{ctx.esc(label_raw)}{' :' if ctx.lang == 'fr' else ':'} {ctx.esc(other_text)}")
+            elif ok and other[metric] is not None and cur[metric] is not None:
                 y_kwargs = dict(kwargs)
                 if "n" in y_kwargs:
                     y_kwargs["n"] = (cur["sessions"], other["sessions"])
@@ -197,7 +216,7 @@ def render_kpi(data: dict, ctx: "ReportContext") -> str:
             lines.append(f"{ctx.esc(goal_label)} {ctx.t('kpi.no_goal')}")
 
         extra = ""
-        series, ref = _daily(cur_node, yoy_node, metric) if metric != "new_customers" else ([], [])
+        series, ref = _daily(cur_node, daily_yoy, metric) if metric != "new_customers" else ([], [])
         if len(series) > 1:
             svg = ctx.svg.sparkline([v for _, v in series], ref or None, value_label=value_text,
                                     label=tr(ctx.lang, "kpi.spark", label=label))

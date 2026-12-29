@@ -389,7 +389,7 @@ def test_inconsistent_periods_are_reported_and_not_called_previous_month(sample)
     sample["periods"]["yoy"] = ["2024-02-01", "2024-02-29"]
     data = sanitize(sample)
     ctx = build_context(data)
-    assert ctx.prev_label_raw() == "Période précédente" and ctx.yoy_label_raw() == "Même période N-1"
+    assert ctx.prev_label_raw() == "Période précédente" and ctx.yoy_label_raw() == "Période de comparaison (dates différentes)"
     warnings = period_warnings(ctx.periods)
     assert len(warnings) == 2
     html = render_report(sample)
